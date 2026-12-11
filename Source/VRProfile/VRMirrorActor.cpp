@@ -3,7 +3,9 @@
 #include "VRTrackingComponent.h"
 #include "VRTrackingHUDWidget.h"
 #include "Components/PointLightComponent.h"
+#include "Components/PrimitiveComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
 #include "Components/WidgetComponent.h"
@@ -109,6 +111,7 @@ void AVRMirrorActor::BeginPlay()
 	if (UVRTrackingComponent* Tracking = FindPlayerTrackingComponent())
 	{
 		CachedTrackingComp = Tracking;
+		HideFirstPersonPawnPrimitives(Tracking);
 		Tracking->SetDesktopSpectatorTexture(MirrorRenderTarget, bEnableDesktopSpectatorOnBeginPlay);
 		if (InWorldHUDWidget)
 		{
@@ -116,6 +119,44 @@ void AVRMirrorActor::BeginPlay()
 			{
 				WorldHUD->SetTrackingComponent(Tracking);
 			}
+		}
+	}
+}
+
+void AVRMirrorActor::HideFirstPersonPawnPrimitives(const UVRTrackingComponent* Tracking)
+{
+	if (!Tracking || !MirrorCapture)
+	{
+		return;
+	}
+
+	AActor* PawnOwner = Tracking->GetOwner();
+	if (!PawnOwner)
+	{
+		return;
+	}
+
+	const USkeletalMeshComponent* AvatarMesh = Tracking->GetAvatarMesh();
+
+	// Hide all first-person controller/robot-hand/teleport primitives on the VR Pawn (and attached actors)
+	// so the mirror only shows SK_VRAvatar's body and hands — never duplicate floating VR Template hands!
+	TArray<UPrimitiveComponent*> PawnPrimitives;
+	PawnOwner->GetComponents<UPrimitiveComponent>(PawnPrimitives, true);
+	for (UPrimitiveComponent* Prim : PawnPrimitives)
+	{
+		if (Prim && Prim != AvatarMesh)
+		{
+			MirrorCapture->HideComponent(Prim);
+		}
+	}
+
+	TArray<AActor*> AttachedActors;
+	PawnOwner->GetAttachedActors(AttachedActors, true, true);
+	for (AActor* ChildActor : AttachedActors)
+	{
+		if (ChildActor)
+		{
+			MirrorCapture->HideActorComponents(ChildActor);
 		}
 	}
 }
@@ -131,6 +172,7 @@ void AVRMirrorActor::Tick(float DeltaTime)
 		CachedTrackingComp = Tracking;
 		if (Tracking)
 		{
+			HideFirstPersonPawnPrimitives(Tracking);
 			if (MirrorRenderTarget)
 			{
 				Tracking->SetDesktopSpectatorTexture(MirrorRenderTarget, bEnableDesktopSpectatorOnBeginPlay);
@@ -149,6 +191,9 @@ void AVRMirrorActor::Tick(float DeltaTime)
 	{
 		return;
 	}
+
+	// Keep hiding any dynamically-spawned pawn gizmos (teleport/menu rays/weapons) from the mirror reflection.
+	HideFirstPersonPawnPrimitives(Tracking);
 
 	if (bTrackPlayerUpperBody && Tracking->BodyTargets.bHasHeadTransform && MirrorCapture)
 	{

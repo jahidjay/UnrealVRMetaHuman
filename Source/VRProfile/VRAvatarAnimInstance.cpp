@@ -81,10 +81,12 @@ void UVRAvatarAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		if (Body.bHasLeftHandTransform)
 		{
 			LeftHandEffectorLocation = Body.LeftHandWorldTransform.GetLocation();
+			LeftHandEffectorRotation = Body.LeftHandWorldTransform.Rotator();
 		}
 		if (Body.bHasRightHandTransform)
 		{
 			RightHandEffectorLocation = Body.RightHandWorldTransform.GetLocation();
+			RightHandEffectorRotation = Body.RightHandWorldTransform.Rotator();
 		}
 
 		const FVector TorsoCenter = Body.bHasHeadTransform
@@ -139,14 +141,17 @@ void FVRAvatarAnimInstanceProxy::PreUpdate(UAnimInstance* InAnimInstance, float 
 	EyeDeltaCS = MeshForwardToCS * GazeUE * MeshForwardToCS.Inverse();
 	EyeDeltaCS.Normalize();
 
+	const FQuat CompWorldInv = CompWorldTransform.GetRotation().Inverse();
 	if (LeftHandAlpha > KINDA_SMALL_NUMBER)
 	{
 		LeftHandEffectorCS = CompWorldTransform.InverseTransformPosition(AnimInst->LeftHandEffectorLocation);
+		LeftHandQuatCS = (CompWorldInv * AnimInst->LeftHandEffectorRotation.Quaternion()).GetNormalized();
 		LeftElbowTargetCS = CompWorldTransform.InverseTransformPosition(AnimInst->LeftElbowJointTarget);
 	}
 	if (RightHandAlpha > KINDA_SMALL_NUMBER)
 	{
 		RightHandEffectorCS = CompWorldTransform.InverseTransformPosition(AnimInst->RightHandEffectorLocation);
+		RightHandQuatCS = (CompWorldInv * AnimInst->RightHandEffectorRotation.Quaternion()).GetNormalized();
 		RightElbowTargetCS = CompWorldTransform.InverseTransformPosition(AnimInst->RightElbowJointTarget);
 	}
 }
@@ -157,7 +162,10 @@ void FVRAvatarAnimInstanceProxy::ApplyArmTwoBoneIK(
 	const FName& UpperArmBone,
 	const FName& ForeArmBone,
 	const FName& HandBone,
+	const FName& MiddleFingerBone,
+	const FName& ThumbBone,
 	const FVector& EffectorCS,
+	const FQuat& ControllerQuatCS,
 	const FVector& JointTargetCS,
 	float Alpha) const
 {
@@ -181,15 +189,35 @@ void FVRAvatarAnimInstanceProxy::ApplyArmTwoBoneIK(
 	const FTransform RefForeCS = CSPose.GetComponentSpaceTransform(ForeIdx);
 	const FTransform RefHandCS = CSPose.GetComponentSpaceTransform(HandIdx);
 
+	// Capture reference finger/thumb vectors BEFORE modifying arm bones so wrist orientation maps 1:1 to controller grip.
+	const int32 MidPoseIdx = BoneContainer.GetPoseBoneIndexForBoneName(MiddleFingerBone);
+	const int32 ThumbPoseIdx = BoneContainer.GetPoseBoneIndexForBoneName(ThumbBone);
+	bool bHasRefHandBasis = false;
+	FQuat RefHandBasis = FQuat::Identity;
+	if (MidPoseIdx != INDEX_NONE && ThumbPoseIdx != INDEX_NONE)
+	{
+		const FCompactPoseBoneIndex MidIdx = BoneContainer.MakeCompactPoseIndex(FMeshPoseBoneIndex(MidPoseIdx));
+		const FCompactPoseBoneIndex ThumbIdx = BoneContainer.MakeCompactPoseIndex(FMeshPoseBoneIndex(ThumbPoseIdx));
+		if (MidIdx.IsValid() && ThumbIdx.IsValid())
+		{
+			const FVector RefFingerDir = (CSPose.GetComponentSpaceTransform(MidIdx).GetLocation() - RefHandCS.GetLocation()).GetSafeNormal();
+			const FVector RefThumbDir = (CSPose.GetComponentSpaceTransform(ThumbIdx).GetLocation() - RefHandCS.GetLocation()).GetSafeNormal();
+			if (!RefFingerDir.IsNearlyZero() && !RefThumbDir.IsNearlyZero())
+			{
+				RefHandBasis = FRotationMatrix::MakeFromXZ(RefFingerDir, RefThumbDir).ToQuat();
+				bHasRefHandBasis = true;
+			}
+		}
+	}
+
 	const FVector UpperPos = RefUpperCS.GetLocation();
 	const FVector ForePos = RefForeCS.GetLocation();
 	const FVector HandPos = RefHandCS.GetLocation();
 
 	const double UpperLen = (ForePos - UpperPos).Size();
 	const double LowerLen = (HandPos - ForePos).Size();
-	const double SoftMaxReach = (UpperLen + LowerLen) * FMath::Clamp(static_cast<double>(MaxReachRatio), 0.75, 0.99);
+	const double SoftMaxReach = (UpperLen + LowerLen) * FMath::Clamp(static_cast<double>(MaxReachRatio), 0.75, 0.995);
 
-	// Soft-clamp target reach so arms never lock into hyper-extended stretched poles.
 	FVector ClampedEffector = EffectorCS;
 	const FVector ToEffector = EffectorCS - UpperPos;
 	const double Dist = ToEffector.Size();
@@ -202,7 +230,6 @@ void FVRAvatarAnimInstanceProxy::ApplyArmTwoBoneIK(
 	FVector OutHandPos = HandPos;
 	AnimationCore::SolveTwoBoneIK(UpperPos, ForePos, HandPos, JointTargetCS, ClampedEffector, OutForePos, OutHandPos, UpperLen, LowerLen, false, 1.0, 1.0);
 
-	// Proper hierarchical rotation propagation: UpperArm -> ForeArm -> Hand (prevents forearm/wrist stretching & twist).
 	const FVector OldUpperDir = (ForePos - UpperPos).GetSafeNormal();
 	const FVector NewUpperDir = (OutForePos - UpperPos).GetSafeNormal();
 	const FQuat UpperDelta = FQuat::FindBetweenNormals(OldUpperDir, NewUpperDir);
@@ -221,7 +248,16 @@ void FVRAvatarAnimInstanceProxy::ApplyArmTwoBoneIK(
 
 	FTransform SolvedHandCS = RefHandCS;
 	SolvedHandCS.SetLocation(OutHandPos);
-	SolvedHandCS.SetRotation((CombinedForeDelta * RefHandCS.GetRotation()).GetNormalized());
+	if (bHasRefHandBasis)
+	{
+		const FQuat TargetHandBasis = FRotationMatrix::MakeFromXZ(ControllerQuatCS.GetAxisX(), ControllerQuatCS.GetAxisZ()).ToQuat();
+		const FQuat WristDelta = TargetHandBasis * RefHandBasis.Inverse();
+		SolvedHandCS.SetRotation((WristDelta * RefHandCS.GetRotation()).GetNormalized());
+	}
+	else
+	{
+		SolvedHandCS.SetRotation((CombinedForeDelta * RefHandCS.GetRotation()).GetNormalized());
+	}
 
 	if (Alpha < 0.999f)
 	{
@@ -295,11 +331,11 @@ bool FVRAvatarAnimInstanceProxy::Evaluate(FPoseContext& Output)
 
 	if (LeftHandAlpha > KINDA_SMALL_NUMBER)
 	{
-		ApplyArmTwoBoneIK(CSPose, BoneContainer, TEXT("LeftArm"), TEXT("LeftForeArm"), TEXT("LeftHand"), LeftHandEffectorCS, LeftElbowTargetCS, LeftHandAlpha);
+		ApplyArmTwoBoneIK(CSPose, BoneContainer, TEXT("LeftArm"), TEXT("LeftForeArm"), TEXT("LeftHand"), TEXT("LeftHandMiddle1"), TEXT("LeftHandThumb1"), LeftHandEffectorCS, LeftHandQuatCS, LeftElbowTargetCS, LeftHandAlpha);
 	}
 	if (RightHandAlpha > KINDA_SMALL_NUMBER)
 	{
-		ApplyArmTwoBoneIK(CSPose, BoneContainer, TEXT("RightArm"), TEXT("RightForeArm"), TEXT("RightHand"), RightHandEffectorCS, RightElbowTargetCS, RightHandAlpha);
+		ApplyArmTwoBoneIK(CSPose, BoneContainer, TEXT("RightArm"), TEXT("RightForeArm"), TEXT("RightHand"), TEXT("RightHandMiddle1"), TEXT("RightHandThumb1"), RightHandEffectorCS, RightHandQuatCS, RightElbowTargetCS, RightHandAlpha);
 	}
 
 	FCSPose<FCompactPose>::ConvertComponentPosesToLocalPosesSafe(CSPose, Output.Pose);

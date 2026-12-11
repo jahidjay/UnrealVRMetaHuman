@@ -31,7 +31,10 @@ private:
 		const FName& UpperArmBone,
 		const FName& ForeArmBone,
 		const FName& HandBone,
+		const FName& MiddleFingerBone,
+		const FName& ThumbBone,
 		const FVector& EffectorCS,
+		const FQuat& ControllerQuatCS,
 		const FVector& JointTargetCS,
 		float Alpha) const;
 
@@ -40,8 +43,10 @@ private:
 	FQuat EyeDeltaCS = FQuat::Identity;
 
 	FVector LeftHandEffectorCS = FVector::ZeroVector;
+	FQuat LeftHandQuatCS = FQuat::Identity;
 	FVector LeftElbowTargetCS = FVector::ZeroVector;
 	FVector RightHandEffectorCS = FVector::ZeroVector;
+	FQuat RightHandQuatCS = FQuat::Identity;
 	FVector RightElbowTargetCS = FVector::ZeroVector;
 
 	float HeadAlpha = 0.0f;
@@ -81,10 +86,16 @@ public:
 	FVector LeftHandEffectorLocation = FVector::ZeroVector;
 
 	UPROPERTY(BlueprintReadOnly, Category = "VR Avatar|Hands")
+	FRotator LeftHandEffectorRotation = FRotator::ZeroRotator;
+
+	UPROPERTY(BlueprintReadOnly, Category = "VR Avatar|Hands")
 	FVector LeftElbowJointTarget = FVector::ZeroVector;
 
 	UPROPERTY(BlueprintReadOnly, Category = "VR Avatar|Hands")
 	FVector RightHandEffectorLocation = FVector::ZeroVector;
+
+	UPROPERTY(BlueprintReadOnly, Category = "VR Avatar|Hands")
+	FRotator RightHandEffectorRotation = FRotator::ZeroRotator;
 
 	UPROPERTY(BlueprintReadOnly, Category = "VR Avatar|Hands")
 	FVector RightElbowJointTarget = FVector::ZeroVector;
@@ -112,7 +123,7 @@ public:
 
 	/** Soft reach limit as fraction of total arm length (<1.0 prevents hyper-extended locked elbows). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "VR Avatar|Config", meta = (ClampMin = "0.75", ClampMax = "1.0"))
-	float MaxArmReachRatio = 0.96f;
+	float MaxArmReachRatio = 0.98f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "VR Avatar|Config")
 	float EyeYawScale = 1.0f;

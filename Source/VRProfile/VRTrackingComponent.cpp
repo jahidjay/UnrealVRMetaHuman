@@ -118,6 +118,17 @@ void UVRTrackingComponent::AutoBindFromOwnerPawn()
 		}
 	}
 
+	// Hide BP_XRPawn's first-person floating robot hands from third-person/mirror cameras (still visible in 1st-person HMD).
+	TArray<USkeletalMeshComponent*> AllPawnSkelMeshes;
+	Owner->GetComponents<USkeletalMeshComponent>(AllPawnSkelMeshes);
+	for (USkeletalMeshComponent* SM : AllPawnSkelMeshes)
+	{
+		if (SM && SM != AvatarMesh)
+		{
+			SM->SetOnlyOwnerSee(true);
+		}
+	}
+
 	UE_LOG(LogVRProfile, Log, TEXT("AutoBindFromOwnerPawn: HMD=%s Left=%s Right=%s Avatar=%s"),
 		HMDComponent ? *HMDComponent->GetName() : TEXT("None"),
 		LeftHandComponent ? *LeftHandComponent->GetName() : TEXT("None"),
@@ -378,11 +389,16 @@ void UVRTrackingComponent::UpdateBodyAlignment(float DeltaTime)
 
 	if (BodyTargets.bHasLeftHandTransform)
 	{
-		BodyTargets.LeftHandWorldTransform = LeftHandComponent->GetComponentTransform();
+		FTransform LeftGrip = LeftHandComponent->GetComponentTransform();
+		// Shift 6 cm back from palm grip center to anatomical wrist joint so avatar palm overlays real palm.
+		LeftGrip.AddToTranslation(-LeftGrip.GetRotation().GetAxisX() * 6.0f);
+		BodyTargets.LeftHandWorldTransform = LeftGrip;
 	}
 	if (BodyTargets.bHasRightHandTransform)
 	{
-		BodyTargets.RightHandWorldTransform = RightHandComponent->GetComponentTransform();
+		FTransform RightGrip = RightHandComponent->GetComponentTransform();
+		RightGrip.AddToTranslation(-RightGrip.GetRotation().GetAxisX() * 6.0f);
+		BodyTargets.RightHandWorldTransform = RightGrip;
 	}
 
 	if (!AvatarMesh || !HMDComponent || !bAlignAvatarRootToHMD)

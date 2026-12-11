@@ -37,6 +37,9 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "VR Tracking|Setup")
 	void BindAvatarMesh(USkeletalMeshComponent* InAvatarMesh);
 
+	UFUNCTION(BlueprintPure, Category = "VR Tracking|Setup")
+	USkeletalMeshComponent* GetAvatarMesh() const { return AvatarMesh; }
+
 	/** Bind the HMD camera and left/right motion controller scene components for live embodiment. */
 	UFUNCTION(BlueprintCallable, Category = "VR Tracking|Setup")
 	void BindTrackingComponents(USceneComponent* InHMDComponent, USceneComponent* InLeftHandComponent, USceneComponent* InRightHandComponent);

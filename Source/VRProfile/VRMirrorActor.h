@@ -65,6 +65,7 @@ public:
 
 private:
 	UVRTrackingComponent* FindPlayerTrackingComponent() const;
+	void HideFirstPersonPawnPrimitives(const UVRTrackingComponent* Tracking);
 
 	UPROPERTY(Transient)
 	TWeakObjectPtr<UVRTrackingComponent> CachedTrackingComp;
