@@ -144,9 +144,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "VR Tracking|Config")
 	bool bHideGlassesMaterialSlot = true;
 
-	/** Keep avatar root positioned beneath the HMD floor projection and softly yaw-aligned. */
+	/** Keep avatar root positioned beneath the HMD XY and matched vertically to HMD eye height (prevents arm stretching when seated). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "VR Tracking|Config")
 	bool bAlignAvatarRootToHMD = true;
+
+	/** Lock avatar vertical height so avatar eyes/shoulders stay 1:1 with actual HMD Z (works both standing and seated). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "VR Tracking|Config")
+	bool bLockAvatarHeightToHMD = true;
 
 	/** Yaw offset (deg) applied to the avatar mesh root to match UE +X forward (glTF imports often need -90). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "VR Tracking|Config")
@@ -242,4 +246,8 @@ private:
 	FVRRawFaceSample ExternalLiveFaceSample;
 	float SmoothedBodyYawDeg = 0.0f;
 	bool bBodyYawInitialized = false;
+	int32 VRGazePresetIndex = 0;
+	bool bAutoCircleGazeActive = false;
+	bool bRightTriggerWasActive = false;
+	bool bLeftTriggerWasActive = false;
 };

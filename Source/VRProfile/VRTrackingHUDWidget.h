@@ -24,6 +24,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "VR Tracking|HUD")
 	FString PanelTitle = TEXT("VR PROFILE — TRACKING & FALLBACK MONITOR");
 
+	/** Set true automatically when mounted on AVRMirrorActor's 3D World-Space UWidgetComponent. */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "VR Tracking|HUD")
+	bool bIsWorldSpacePanel = false;
+
 protected:
 	virtual TSharedRef<SWidget> RebuildWidget() override;
 

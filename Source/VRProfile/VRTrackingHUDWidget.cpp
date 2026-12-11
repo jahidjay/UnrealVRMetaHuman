@@ -134,16 +134,16 @@ TSharedRef<SWidget> UVRTrackingHUDWidget::RebuildWidget()
 
 	return SNew(SOverlay)
 	+ SOverlay::Slot()
-	.HAlign(HAlign_Left)
-	.VAlign(VAlign_Top)
-	.Padding(16.f)
+	.HAlign(bIsWorldSpacePanel ? HAlign_Fill : HAlign_Right)
+	.VAlign(bIsWorldSpacePanel ? VAlign_Fill : VAlign_Top)
+	.Padding(bIsWorldSpacePanel ? 0.f : 14.f)
 	[
 		SNew(SBox)
 		.WidthOverride(500.f)
 		[
 			SNew(SBorder)
 			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
-			.BorderBackgroundColor(FLinearColor(0.05f, 0.07f, 0.11f, 0.88f))
+			.BorderBackgroundColor(FLinearColor(0.04f, 0.06f, 0.10f, 0.92f))
 			.Padding(FMargin(14.f, 12.f))
 			[
 				SNew(SVerticalBox)
@@ -428,13 +428,15 @@ TSharedRef<SWidget> UVRTrackingHUDWidget::RebuildWidget()
 						[this](float V) { if (UVRTrackingComponent* T = GetTracking()) { T->bSimulatedSpeakingTest = false; T->SetFaceInputMode(EVRChannelInputMode::ForceSimulated); T->SimulatedFaceInput.MouthFunnel = V; } })
 				]
 
-				// Hotkey Footer
+				// Hotkey Footer (VR Touch + Desktop Keys)
 				+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 8.f, 0.f, 0.f)
 				[
 					SNew(STextBlock)
 					.Font(SmallFont)
-					.ColorAndOpacity(FLinearColor(0.65f, 0.72f, 0.80f, 1.f))
-					.Text(FText::FromString(TEXT("Keys: [R] Calibrate | [Arrows/0/B] Eye Gaze/Blink | [J/K/L/V] Mouth | [1-6] Modes | [F] Invalid | [M] Spectator")))
+					.ColorAndOpacity(FLinearColor(0.72f, 0.80f, 0.90f, 1.f))
+					.Text(FText::FromString(
+						TEXT("VR Touch: [Right B] Calibrate | [Right A] Cycle Gaze | [R-Trig] Blink | [L-Trig] Jaw | [Left Y] Speak | [Left X] Invalid\n")
+						TEXT("PC Keys:  [R] Calibrate | [Arrows/B] Gaze/Blink | [J/K/L/V] Mouth | [1-6] Modes | [F] Invalid | [M] Spectator | [H] Hide UI")))
 				]
 			]
 		]

@@ -203,13 +203,18 @@ void UVRTrackingComponent::CalibrateHeightAndRecenter(bool bRecenterYawAndXY)
 		FVector HmdPos = FVector::ZeroVector;
 		UHeadMountedDisplayFunctionLibrary::GetOrientationAndPosition(HmdRot, HmdPos);
 
-		// In LocalFloor origin, HmdPos.Z is real eye height above physical floor in cm.
-		const float MeasuredHeight = (HmdPos.Z > 40.0f) ? HmdPos.Z : Calibration.AvatarReferenceEyeHeightCm;
-		Calibration.MeasuredEyeHeightCm = MeasuredHeight;
+		// Prefer LocalFloor HMD Z when standing (>110 cm); when seated or EyeLevel origin, keep 1:1 scale so arms aren't shrunk.
+		float RawHeight = HmdPos.Z;
+		if (RawHeight <= 40.0f && HMDComponent)
+		{
+			RawHeight = HMDComponent->GetRelativeLocation().Z;
+		}
+		const float MeasuredHeight = (RawHeight > 110.0f) ? RawHeight : Calibration.AvatarReferenceEyeHeightCm;
+		Calibration.MeasuredEyeHeightCm = (RawHeight > 40.0f) ? RawHeight : Calibration.AvatarReferenceEyeHeightCm;
 		Calibration.AppliedHeightScale = FMath::Clamp(
 			MeasuredHeight / Calibration.AvatarReferenceEyeHeightCm,
-			0.75f,
-			1.30f);
+			0.82f,
+			1.22f);
 
 		if (bRecenterYawAndXY)
 		{
@@ -357,11 +362,27 @@ void UVRTrackingComponent::UpdateBodyAlignment(float DeltaTime)
 		BodyTargets.bHasHeadTransform = true;
 	}
 
-	if (LeftHandComponent && RightHandComponent)
+	auto IsHandActivelyTracked = [](const USceneComponent* Comp) -> bool
+	{
+		if (!Comp) { return false; }
+		if (const UMotionControllerComponent* MC = Cast<UMotionControllerComponent>(Comp))
+		{
+			return MC->IsTracked();
+		}
+		return true;
+	};
+
+	BodyTargets.bHasLeftHandTransform = IsHandActivelyTracked(LeftHandComponent);
+	BodyTargets.bHasRightHandTransform = IsHandActivelyTracked(RightHandComponent);
+	BodyTargets.bHasHandTransforms = BodyTargets.bHasLeftHandTransform || BodyTargets.bHasRightHandTransform;
+
+	if (BodyTargets.bHasLeftHandTransform)
 	{
 		BodyTargets.LeftHandWorldTransform = LeftHandComponent->GetComponentTransform();
+	}
+	if (BodyTargets.bHasRightHandTransform)
+	{
 		BodyTargets.RightHandWorldTransform = RightHandComponent->GetComponentTransform();
-		BodyTargets.bHasHandTransforms = true;
 	}
 
 	if (!AvatarMesh || !HMDComponent || !bAlignAvatarRootToHMD)
@@ -389,9 +410,14 @@ void UVRTrackingComponent::UpdateBodyAlignment(float DeltaTime)
 		}
 	}
 
+	// ponytail: Anchor avatar eye/shoulder height directly to HMDWorldLoc.Z so seated and standing users
+	// both keep natural shoulder-to-controller distances without hyper-extending arms downward.
+	const float ScaledEyeHeight = AvatarReferenceEyeHeightCm * Calibration.AppliedHeightScale;
+	const float TargetRootZ = bLockAvatarHeightToHMD ? (HmdWorldLoc.Z - ScaledEyeHeight) : FloorZ;
+
 	const FRotator BodyYawRot(0.0f, SmoothedBodyYawDeg, 0.0f);
 	const FVector BackOffset = BodyYawRot.Vector() * (-AvatarTorsoBackOffsetCm);
-	const FVector TargetRootLoc(HmdWorldLoc.X + BackOffset.X, HmdWorldLoc.Y + BackOffset.Y, FloorZ);
+	const FVector TargetRootLoc(HmdWorldLoc.X + BackOffset.X, HmdWorldLoc.Y + BackOffset.Y, TargetRootZ);
 	const FRotator TargetRootRot(0.0f, SmoothedBodyYawDeg + AvatarRootYawOffsetDeg, 0.0f);
 
 	AvatarMesh->SetWorldLocationAndRotation(TargetRootLoc, TargetRootRot);
@@ -754,33 +780,89 @@ void UVRTrackingComponent::ProcessDebugHotkeys(float DeltaTime)
 	{
 		ToggleDesktopSpectatorMode();
 	}
+	if (PC->WasInputKeyJustPressed(EKeys::H) && SpawnedHUDWidget)
+	{
+		const bool bNowVisible = !SpawnedHUDWidget->IsVisible();
+		SpawnedHUDWidget->SetVisibility(bNowVisible ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+	}
+
+	// VR Touch Right 'A' button cycles Eye Gaze presets hands-free (no Snap-Turn conflict on Right Stick!):
+	// 1: Left, 2: Right, 3: Up, 4: Down, 5: Smooth Circular Gaze, 0: Center
+	if (PC->WasInputKeyJustPressed(EKeys::OculusTouch_Right_A_Click))
+	{
+		VRGazePresetIndex = (VRGazePresetIndex + 1) % 6;
+		bAutoCircleGazeActive = false;
+		switch (VRGazePresetIndex)
+		{
+		case 1: SimulatedEyeInput.GazeYawDeg = -MaxGazeYawDeg * 0.85f; SimulatedEyeInput.GazePitchDeg = 0.0f; break;
+		case 2: SimulatedEyeInput.GazeYawDeg = +MaxGazeYawDeg * 0.85f; SimulatedEyeInput.GazePitchDeg = 0.0f; break;
+		case 3: SimulatedEyeInput.GazeYawDeg = 0.0f; SimulatedEyeInput.GazePitchDeg = +MaxGazePitchDeg * 0.85f; break;
+		case 4: SimulatedEyeInput.GazeYawDeg = 0.0f; SimulatedEyeInput.GazePitchDeg = -MaxGazePitchDeg * 0.85f; break;
+		case 5: bAutoCircleGazeActive = true; break;
+		default: SimulatedEyeInput.GazeYawDeg = 0.0f; SimulatedEyeInput.GazePitchDeg = 0.0f; break;
+		}
+		if (!Calibration.bEyeHardwareDetected)
+		{
+			EyeInputMode = EVRChannelInputMode::ForceSimulated;
+		}
+	}
+
+	if (bAutoCircleGazeActive)
+	{
+		const double T = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+		SimulatedEyeInput.GazeYawDeg = FMath::Cos(static_cast<float>(T * 2.0)) * (MaxGazeYawDeg * 0.80f);
+		SimulatedEyeInput.GazePitchDeg = FMath::Sin(static_cast<float>(T * 2.0)) * (MaxGazePitchDeg * 0.80f);
+	}
 
 	// Arrow keys steer simulated eye gaze (auto-switches Eye to Simulated if pressed while unavailable).
 	const float GazeStep = 70.0f * DeltaTime;
 	bool bSteeredEye = false;
-	if (PC->IsInputKeyDown(EKeys::Left))  { SimulatedEyeInput.GazeYawDeg = FMath::Clamp(SimulatedEyeInput.GazeYawDeg - GazeStep, -MaxGazeYawDeg, MaxGazeYawDeg); bSteeredEye = true; }
-	if (PC->IsInputKeyDown(EKeys::Right)) { SimulatedEyeInput.GazeYawDeg = FMath::Clamp(SimulatedEyeInput.GazeYawDeg + GazeStep, -MaxGazeYawDeg, MaxGazeYawDeg); bSteeredEye = true; }
-	if (PC->IsInputKeyDown(EKeys::Up))    { SimulatedEyeInput.GazePitchDeg = FMath::Clamp(SimulatedEyeInput.GazePitchDeg + GazeStep, -MaxGazePitchDeg, MaxGazePitchDeg); bSteeredEye = true; }
-	if (PC->IsInputKeyDown(EKeys::Down))  { SimulatedEyeInput.GazePitchDeg = FMath::Clamp(SimulatedEyeInput.GazePitchDeg - GazeStep, -MaxGazePitchDeg, MaxGazePitchDeg); bSteeredEye = true; }
+	if (PC->IsInputKeyDown(EKeys::Left))  { bAutoCircleGazeActive = false; SimulatedEyeInput.GazeYawDeg = FMath::Clamp(SimulatedEyeInput.GazeYawDeg - GazeStep, -MaxGazeYawDeg, MaxGazeYawDeg); bSteeredEye = true; }
+	if (PC->IsInputKeyDown(EKeys::Right)) { bAutoCircleGazeActive = false; SimulatedEyeInput.GazeYawDeg = FMath::Clamp(SimulatedEyeInput.GazeYawDeg + GazeStep, -MaxGazeYawDeg, MaxGazeYawDeg); bSteeredEye = true; }
+	if (PC->IsInputKeyDown(EKeys::Up))    { bAutoCircleGazeActive = false; SimulatedEyeInput.GazePitchDeg = FMath::Clamp(SimulatedEyeInput.GazePitchDeg + GazeStep, -MaxGazePitchDeg, MaxGazePitchDeg); bSteeredEye = true; }
+	if (PC->IsInputKeyDown(EKeys::Down))  { bAutoCircleGazeActive = false; SimulatedEyeInput.GazePitchDeg = FMath::Clamp(SimulatedEyeInput.GazePitchDeg - GazeStep, -MaxGazePitchDeg, MaxGazePitchDeg); bSteeredEye = true; }
 	if (PC->WasInputKeyJustPressed(EKeys::Zero))
 	{
+		bAutoCircleGazeActive = false;
 		SimulatedEyeInput.GazeYawDeg = 0.0f;
 		SimulatedEyeInput.GazePitchDeg = 0.0f;
 		bSteeredEye = true;
 	}
 
-	// B = Hold to blink
+	// B key OR Right Touch Trigger = Eyelid Blink
 	const bool bBlinkHeld = PC->IsInputKeyDown(EKeys::B);
+	const float RightTrigVal = PC->GetInputAnalogKeyState(EKeys::OculusTouch_Right_Trigger_Axis);
 	if (bBlinkHeld || PC->WasInputKeyJustReleased(EKeys::B))
 	{
 		SimulatedEyeInput.BlinkLeft = bBlinkHeld ? 1.0f : 0.0f;
 		SimulatedEyeInput.BlinkRight = bBlinkHeld ? 1.0f : 0.0f;
 		bSteeredEye = true;
 	}
+	else if (RightTrigVal > 0.05f || bRightTriggerWasActive)
+	{
+		const float BlinkAlpha = (RightTrigVal > 0.05f) ? FMath::Clamp(RightTrigVal, 0.0f, 1.0f) : 0.0f;
+		SimulatedEyeInput.BlinkLeft = BlinkAlpha;
+		SimulatedEyeInput.BlinkRight = BlinkAlpha;
+		bRightTriggerWasActive = (RightTrigVal > 0.05f);
+		bSteeredEye = true;
+	}
 
 	if (bSteeredEye && EyeInputMode == EVRChannelInputMode::AutoPreferLive && !Calibration.bEyeHardwareDetected)
 	{
 		EyeInputMode = EVRChannelInputMode::ForceSimulated;
+	}
+
+	// Left Touch Trigger = Smooth analog Jaw Open inside VR
+	const float LeftTrigVal = PC->GetInputAnalogKeyState(EKeys::OculusTouch_Left_Trigger_Axis);
+	if (LeftTrigVal > 0.05f || bLeftTriggerWasActive)
+	{
+		bSimulatedSpeakingTest = false;
+		SimulatedFaceInput.JawOpen = (LeftTrigVal > 0.05f) ? FMath::Clamp(LeftTrigVal, 0.0f, 1.0f) : 0.0f;
+		bLeftTriggerWasActive = (LeftTrigVal > 0.05f);
+		if (FaceInputMode == EVRChannelInputMode::AutoPreferLive && !Calibration.bFaceHardwareDetected)
+		{
+			FaceInputMode = EVRChannelInputMode::ForceSimulated;
+		}
 	}
 
 	// J / K / L = Hold to open jaw / smile / pucker (auto-switches Face to Simulated)

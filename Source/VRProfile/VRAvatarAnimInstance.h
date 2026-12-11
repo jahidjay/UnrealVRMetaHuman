@@ -11,7 +11,7 @@ class UVRAvatarAnimInstance;
 /**
  * Thread-safe AnimInstanceProxy evaluating VR Head/Neck rotation, strictly independent
  * LeftEye/RightEye gaze bone rotations, and TwoBoneIK arm chains directly in Component Space
- * using conjugate delta-quaternions (invariant to glTF/Mixamo bone roll offsets).
+ * with proper hierarchical forearm/hand rotation propagation and soft reach clamping.
  */
 USTRUCT()
 struct FVRAvatarAnimInstanceProxy : public FAnimInstanceProxy
@@ -32,7 +32,8 @@ private:
 		const FName& ForeArmBone,
 		const FName& HandBone,
 		const FVector& EffectorCS,
-		const FVector& JointTargetCS) const;
+		const FVector& JointTargetCS,
+		float Alpha) const;
 
 	FTransform CompWorldTransform = FTransform::Identity;
 	FQuat HeadDeltaCS = FQuat::Identity;
@@ -44,14 +45,14 @@ private:
 	FVector RightElbowTargetCS = FVector::ZeroVector;
 
 	float HeadAlpha = 0.0f;
-	float HandAlpha = 0.0f;
+	float LeftHandAlpha = 0.0f;
+	float RightHandAlpha = 0.0f;
 	float NeckBlendWeight = 0.42f;
+	float MaxReachRatio = 0.96f;
 };
 
 /**
  * AnimInstance base class for ABP_VRAvatar.
- * Pulls live/simulated tracking data from UVRTrackingComponent on the game thread and
- * exposes inspectable bone targets to Blueprint while evaluating the pose in C++.
  */
 UCLASS()
 class VRPROFILE_API UVRAvatarAnimInstance : public UAnimInstance
@@ -92,6 +93,12 @@ public:
 	float HeadTrackingAlpha = 0.0f;
 
 	UPROPERTY(BlueprintReadOnly, Category = "VR Avatar|Weights")
+	float LeftHandIKAlpha = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "VR Avatar|Weights")
+	float RightHandIKAlpha = 0.0f;
+
+	UPROPERTY(BlueprintReadOnly, Category = "VR Avatar|Weights")
 	float HandIKAlpha = 0.0f;
 
 	// --- Blueprint-Configurable Tuning Parameters ---
@@ -102,6 +109,10 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "VR Avatar|Config", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float NeckFollowWeight = 0.42f;
+
+	/** Soft reach limit as fraction of total arm length (<1.0 prevents hyper-extended locked elbows). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "VR Avatar|Config", meta = (ClampMin = "0.75", ClampMax = "1.0"))
+	float MaxArmReachRatio = 0.96f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "VR Avatar|Config")
 	float EyeYawScale = 1.0f;

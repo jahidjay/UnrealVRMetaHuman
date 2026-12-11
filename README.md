@@ -98,17 +98,18 @@ A compact, C++ and Blueprint Unreal Engine 5.9 PCVR demo demonstrating live VR e
 4. Stand facing forward toward the in-world mirror and press **Right Touch `B`** (or keyboard **`R`** / HUD button) to calibrate height and recenter.
 
 ### Controls (VR Controllers, Keyboard & Desktop HUD)
-| Action | Quest 2 Controller | Keyboard | Desktop HUD |
+| Action | Quest 2 Controller | Keyboard | Desktop / In-World 3D HUD |
 |---|---|---|---|
 | **Recenter & Height Calibrate** | Right `B` or Right Stick Click | `R` | `Calibrate / Recenter [R]` |
 | **Eye Mode: Auto (Live) / Sim / Off** | — | `1` / `2` / `3` | `Auto` / `Sim` / `Off` |
-| **Simulated Eye Gaze (L/R/U/D)** | — | `Arrow Keys` (`0` resets) | `Eye Gaze L/R`, `Eye Gaze D/U` sliders |
-| **Simulated Blink (L/R)** | — | Hold `B` | `Blink Left / Right` slider |
+| **Simulated Eye Gaze (L/R/U/D)** | Right `A` (cycles Left/Right/Up/Down/Circle/Center) | `Arrow Keys` (`0` resets) | `Eye Gaze L/R`, `Eye Gaze D/U` sliders |
+| **Simulated Blink (L/R)** | Right Trigger (analog `0..1`) | Hold `B` | `Blink Left / Right` slider |
 | **Face Mode: Auto (Live) / Sim / Off** | — | `4` / `5` / `6` | `Auto` / `Sim` / `Off` |
-| **Simulated Mouth Shapes** | — | Hold `J` (Jaw), `K` (Smile), `L` (Pucker) | `Jaw Open`, `Smile`, `Pucker`, `Funnel` sliders |
+| **Simulated Mouth Shapes** | Left Trigger (analog `Jaw Open`) | Hold `J` (Jaw), `K` (Smile), `L` (Pucker) | `Jaw Open`, `Smile`, `Pucker`, `Funnel` sliders |
 | **Simulated Speaking Sequence** | Left `Y` | `V` | `Speak [V]` |
 | **Force Invalid Data (Fallback Test)** | Left `X` | `F` | `Force Invalid [F]` |
 | **Toggle Desktop Spectator Camera** | — | `M` | `Spectator Cam [M]` |
+| **Show / Hide 2D Desktop UI** | — | `H` | *(3D World-Space HUD stays beside mirror in VR)* |
 
 ---
 

@@ -243,5 +243,11 @@ struct FVRBodyTrackingTargets
 	bool bHasHeadTransform = false;
 
 	UPROPERTY(BlueprintReadOnly, Category = "VR Tracking|Body")
+	bool bHasLeftHandTransform = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "VR Tracking|Body")
+	bool bHasRightHandTransform = false;
+
+	UPROPERTY(BlueprintReadOnly, Category = "VR Tracking|Body")
 	bool bHasHandTransforms = false;
 };

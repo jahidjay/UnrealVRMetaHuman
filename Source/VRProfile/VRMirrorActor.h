@@ -4,16 +4,16 @@
 #include "GameFramework/Actor.h"
 #include "VRMirrorActor.generated.h"
 
+class UPointLightComponent;
 class USceneCaptureComponent2D;
 class UStaticMeshComponent;
 class UTextRenderComponent;
 class UTextureRenderTarget2D;
 class UVRTrackingComponent;
+class UWidgetComponent;
 
 /**
- * In-world VR mirror + front-facing desktop spectator camera + live 3D status board.
- * Placed in front of the player so the headset remains unobstructed first-person while
- * clearly proving live head/hand embodiment, separate eye gaze, mouth mapping, and fallback.
+ * In-world VR mirror + linear HDR capture + soft vanity fill light + ergonomic angled 3D VR dashboard.
  */
 UCLASS()
 class VRPROFILE_API AVRMirrorActor : public AActor
@@ -29,27 +29,34 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "VR Mirror")
 	TObjectPtr<USceneComponent> Root;
 
-	/** Mirror surface mesh (assign a plane with MI_VRMirror using RT_VRMirror). */
+	/** Mirror surface mesh (plane with M_VRMirror using RT_VRMirror). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "VR Mirror")
 	TObjectPtr<UStaticMeshComponent> MirrorSurface;
 
-	/** Front-facing camera capturing the avatar's face and upper body. */
+	/** Front-facing linear HDR camera capturing the avatar's face and upper body (avoids double-tonemapping). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "VR Mirror")
 	TObjectPtr<USceneCaptureComponent2D> MirrorCapture;
 
-	/** Always-readable in-world status header visible inside the VR headset beside the mirror. */
+	/** Soft shadowless vanity fill light so the avatar's eyes, eyelids, and lips are always evenly lit in the mirror. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "VR Mirror")
+	TObjectPtr<UPointLightComponent> MirrorFillLight;
+
+	/** Ergonomic World-Space 3D Tracking Dashboard mounted right beside the mirror at eye level inside VR. */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "VR Mirror")
+	TObjectPtr<UWidgetComponent> InWorldHUDWidget;
+
+	/** Legacy text fallback (automatically hidden when InWorldHUDWidget is active). */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "VR Mirror")
 	TObjectPtr<UTextRenderComponent> InWorldStatusText;
 
-	/** RenderTarget asset (created automatically at runtime if left unset in Blueprint). */
+	/** RenderTarget asset (upgraded to linear HDR RTF_RGBA16f at BeginPlay to prevent double-tonemapping). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "VR Mirror")
 	TObjectPtr<UTextureRenderTarget2D> MirrorRenderTarget = nullptr;
 
-	/** If true, sends MirrorCapture to the desktop VR spectator window on BeginPlay. */
+	/** Keep false on startup so desktop shows normal view + clickable HUD sliders; press [M] anytime for full Spectator view. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "VR Mirror")
-	bool bEnableDesktopSpectatorOnBeginPlay = true;
+	bool bEnableDesktopSpectatorOnBeginPlay = false;
 
-	/** Gently aim the capture camera at the player's upper body/face height for clear close-up proof. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "VR Mirror")
 	bool bTrackPlayerUpperBody = true;
 

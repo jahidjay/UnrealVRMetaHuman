@@ -56,7 +56,7 @@ rt_factory = unreal.TextureRenderTargetFactoryNew()
 rt_mirror = asset_tools.create_asset("RT_VRMirror", "/Game/VRProfile/Materials", unreal.TextureRenderTarget2D, rt_factory)
 rt_mirror.set_editor_property("size_x", 1024)
 rt_mirror.set_editor_property("size_y", 1024)
-rt_mirror.set_editor_property("render_target_format", unreal.TextureRenderTargetFormat.RTF_RGBA8_SRGB)
+rt_mirror.set_editor_property("render_target_format", unreal.TextureRenderTargetFormat.RTF_RGBA16F)
 eal.save_loaded_asset(rt_mirror)
 
 mat_factory = unreal.MaterialFactoryNew()
@@ -83,6 +83,7 @@ append_uv = mel.create_material_expression(mat_mirror, unreal.MaterialExpression
 tex_param = mel.create_material_expression(mat_mirror, unreal.MaterialExpressionTextureSampleParameter2D, 40, 0)
 tex_param.set_editor_property("parameter_name", "MirrorTexture")
 tex_param.set_editor_property("texture", rt_mirror)
+tex_param.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
 
 mel.connect_material_expressions(tex_coord, "", mask_u, "")
 mel.connect_material_expressions(mask_u, "", one_minus_u, "")
@@ -109,7 +110,7 @@ mirror_factory.set_editor_property("parent_class", unreal.load_class(None, "/Scr
 bp_mirror = asset_tools.create_asset("BP_VRMirror", "/Game/VRProfile/Blueprints", unreal.Blueprint, mirror_factory)
 mirror_cdo = unreal.get_default_object(bp_mirror.generated_class())
 mirror_cdo.set_editor_property("mirror_render_target", rt_mirror)
-mirror_cdo.set_editor_property("enable_desktop_spectator_on_begin_play", True)
+mirror_cdo.set_editor_property("enable_desktop_spectator_on_begin_play", False)
 
 plane_mesh = eal.load_asset("/Engine/BasicShapes/Plane.Plane")
 mirror_surf = mirror_cdo.get_editor_property("mirror_surface")
