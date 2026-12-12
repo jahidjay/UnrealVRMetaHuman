@@ -15,6 +15,7 @@ public class VRProfile : ModuleRules
 			"Engine",
 			"InputCore",
 			"AnimationCore",
+			"ControlRig",
 			"HeadMountedDisplay",
 			"XRBase",
 			"EyeTracker",

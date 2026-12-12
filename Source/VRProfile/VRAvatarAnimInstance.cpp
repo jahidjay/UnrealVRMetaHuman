@@ -17,142 +17,143 @@ void UVRAvatarAnimInstance::DestroyAnimInstanceProxy(FAnimInstanceProxy* InProxy
 	delete InProxy;
 }
 
+UVRTrackingComponent* UVRAvatarAnimInstance::ResolveTrackingComponent()
+{
+	if (!CachedTrackingComp.IsValid())
+	{
+		if (const AActor* Owner = GetOwningActor())
+		{
+			CachedTrackingComp = Owner->FindComponentByClass<UVRTrackingComponent>();
+		}
+	}
+	return CachedTrackingComp.Get();
+}
+
 void UVRAvatarAnimInstance::NativeInitializeAnimation()
 {
 	Super::NativeInitializeAnimation();
-
-	if (const AActor* Owner = GetOwningActor())
-	{
-		CachedTrackingComp = Owner->FindComponentByClass<UVRTrackingComponent>();
-	}
+	ResolveTrackingComponent();
 }
 
 void UVRAvatarAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 {
 	Super::NativeUpdateAnimation(DeltaSeconds);
-
-	UVRTrackingComponent* Tracking = CachedTrackingComp.Get();
-	if (!Tracking)
-	{
-		if (const AActor* Owner = GetOwningActor())
-		{
-			Tracking = Owner->FindComponentByClass<UVRTrackingComponent>();
-			CachedTrackingComp = Tracking;
-		}
-	}
-
-	if (!Tracking)
-	{
-		HeadTrackingAlpha = 0.0f;
-		LeftHandIKAlpha = 0.0f;
-		RightHandIKAlpha = 0.0f;
-		HandIKAlpha = 0.0f;
-		return;
-	}
-
-	const USkeletalMeshComponent* SkelMesh = GetSkelMeshComponent();
-	const FVRBodyTrackingTargets& Body = Tracking->BodyTargets;
-
-	EyeGazeYawDeg = Tracking->ResolvedEye.GazeYawDeg * EyeYawScale;
-	EyeGazePitchDeg = Tracking->ResolvedEye.GazePitchDeg * EyePitchScale;
-
-	if (Body.bHasHeadTransform)
-	{
-		HeadTrackingAlpha = 1.0f;
-		HeadTargetWorldRotation = Body.HeadWorldTransform.Rotator();
-		NeckTargetWorldRotation = FQuat::Slerp(
-			SkelMesh ? SkelMesh->GetComponentQuat() : FQuat::Identity,
-			Body.HeadWorldTransform.GetRotation(),
-			NeckFollowWeight).Rotator();
-	}
-	else
-	{
-		HeadTrackingAlpha = 0.0f;
-	}
-
-	const float TargetLeftAlpha = (Body.bHasLeftHandTransform && SkelMesh) ? 1.0f : 0.0f;
-	const float TargetRightAlpha = (Body.bHasRightHandTransform && SkelMesh) ? 1.0f : 0.0f;
-	LeftHandIKAlpha = FMath::FInterpTo(LeftHandIKAlpha, TargetLeftAlpha, DeltaSeconds, 12.0f);
-	RightHandIKAlpha = FMath::FInterpTo(RightHandIKAlpha, TargetRightAlpha, DeltaSeconds, 12.0f);
-	HandIKAlpha = FMath::Max(LeftHandIKAlpha, RightHandIKAlpha);
-
-	if (SkelMesh && (Body.bHasLeftHandTransform || Body.bHasRightHandTransform))
-	{
-		if (Body.bHasLeftHandTransform)
-		{
-			LeftHandEffectorLocation = Body.LeftHandWorldTransform.GetLocation();
-			LeftHandEffectorRotation = Body.LeftHandWorldTransform.Rotator();
-		}
-		if (Body.bHasRightHandTransform)
-		{
-			RightHandEffectorLocation = Body.RightHandWorldTransform.GetLocation();
-			RightHandEffectorRotation = Body.RightHandWorldTransform.Rotator();
-		}
-
-		const FVector TorsoCenter = Body.bHasHeadTransform
-			? Body.HeadWorldTransform.GetLocation() - FVector(0.0f, 0.0f, 35.0f)
-			: SkelMesh->GetComponentLocation() + FVector(0.0f, 0.0f, 125.0f);
-
-		const FRotator FlatHeadYaw(0.0f, Body.HeadWorldTransform.Rotator().Yaw, 0.0f);
-		const FVector Forward = FlatHeadYaw.Vector();
-		const FVector Right = FRotationMatrix(FlatHeadYaw).GetUnitAxis(EAxis::Y);
-
-		LeftElbowJointTarget = TorsoCenter - Forward * 35.0f - Right * 45.0f - FVector(0.0f, 0.0f, 20.0f);
-		RightElbowJointTarget = TorsoCenter - Forward * 35.0f + Right * 45.0f - FVector(0.0f, 0.0f, 20.0f);
-	}
 }
 
 void FVRAvatarAnimInstanceProxy::PreUpdate(UAnimInstance* InAnimInstance, float DeltaSeconds)
 {
 	FAnimInstanceProxy::PreUpdate(InAnimInstance, DeltaSeconds);
 
-	const UVRAvatarAnimInstance* AnimInst = Cast<UVRAvatarAnimInstance>(InAnimInstance);
+	UVRAvatarAnimInstance* AnimInst = Cast<UVRAvatarAnimInstance>(InAnimInstance);
 	if (!AnimInst)
 	{
 		return;
 	}
 
+	// Read directly from UVRTrackingComponent on Game Thread in PreUpdate so CompWorldTransform
+	// and all HMD/Controller targets come from the EXACT same tick with zero 1-frame desync!
+	UVRTrackingComponent* Tracking = AnimInst->ResolveTrackingComponent();
 	const USkeletalMeshComponent* SkelMesh = AnimInst->GetSkelMeshComponent();
-	CompWorldTransform = SkelMesh ? SkelMesh->GetComponentTransform() : FTransform::Identity;
-	HeadAlpha = AnimInst->HeadTrackingAlpha;
-	LeftHandAlpha = AnimInst->LeftHandIKAlpha;
-	RightHandAlpha = AnimInst->RightHandIKAlpha;
-	NeckBlendWeight = AnimInst->NeckFollowWeight;
+	if (!Tracking || !SkelMesh)
+	{
+		HeadAlpha = 0.0f;
+		LeftHandAlpha = 0.0f;
+		RightHandAlpha = 0.0f;
+		return;
+	}
+
+	CompWorldTransform = SkelMesh->GetComponentTransform();
 	MaxReachRatio = AnimInst->MaxArmReachRatio;
 
+	const FVRBodyTrackingTargets& Body = Tracking->BodyTargets;
 	const FQuat MeshForwardToCS = FRotator(0.0f, AnimInst->MeshForwardYawInComponentSpaceDeg, 0.0f).Quaternion();
 
-	if (HeadAlpha > KINDA_SMALL_NUMBER)
+	// 1. Head & Neck targets (clamped to human anatomical range so neck never twists inside-out)
+	if (Body.bHasHeadTransform)
 	{
+		HeadAlpha = 1.0f;
+		AnimInst->HeadTrackingAlpha = 1.0f;
+		AnimInst->HeadTargetWorldRotation = Body.HeadWorldTransform.Rotator();
+
 		const FQuat CompWorldQuat = CompWorldTransform.GetRotation();
 		const FQuat BodyForwardWorldQuat = CompWorldQuat * MeshForwardToCS;
-		const FQuat HmdWorldQuat = AnimInst->HeadTargetWorldRotation.Quaternion();
+		const FQuat RawDeltaWorld = Body.HeadWorldTransform.GetRotation() * BodyForwardWorldQuat.Inverse();
 
-		const FQuat DeltaWorld = HmdWorldQuat * BodyForwardWorldQuat.Inverse();
-		HeadDeltaCS = CompWorldQuat.Inverse() * DeltaWorld * CompWorldQuat;
-		HeadDeltaCS.Normalize();
+		// Clamp relative head angles in UE Forward frame (+X fwd, +Y right, +Z up) before conjugating to CS.
+		FRotator RelRot = RawDeltaWorld.Rotator();
+		RelRot.Yaw = FMath::Clamp(FMath::UnwindDegrees(RelRot.Yaw), -58.0f, 58.0f);
+		RelRot.Pitch = FMath::Clamp(FMath::UnwindDegrees(RelRot.Pitch), -48.0f, 48.0f);
+		RelRot.Roll = FMath::Clamp(FMath::UnwindDegrees(RelRot.Roll), -32.0f, 32.0f);
+
+		const FQuat ClampedLocalUE = RelRot.Quaternion();
+		const FQuat NeckLocalUE = FRotator(
+			RelRot.Pitch * AnimInst->NeckFollowWeight,
+			RelRot.Yaw * AnimInst->NeckFollowWeight,
+			RelRot.Roll * AnimInst->NeckFollowWeight).Quaternion();
+
+		HeadDeltaCS = (MeshForwardToCS * ClampedLocalUE * MeshForwardToCS.Inverse()).GetNormalized();
+		NeckDeltaCS = (MeshForwardToCS * NeckLocalUE * MeshForwardToCS.Inverse()).GetNormalized();
 	}
 	else
 	{
+		HeadAlpha = 0.0f;
+		AnimInst->HeadTrackingAlpha = 0.0f;
 		HeadDeltaCS = FQuat::Identity;
+		NeckDeltaCS = FQuat::Identity;
 	}
 
+	// 2. Eye gaze delta (strictly decoupled from Head)
+	AnimInst->EyeGazeYawDeg = Tracking->ResolvedEye.GazeYawDeg * AnimInst->EyeYawScale;
+	AnimInst->EyeGazePitchDeg = Tracking->ResolvedEye.GazePitchDeg * AnimInst->EyePitchScale;
 	const FQuat GazeUE = FRotator(AnimInst->EyeGazePitchDeg, AnimInst->EyeGazeYawDeg, 0.0f).Quaternion();
-	EyeDeltaCS = MeshForwardToCS * GazeUE * MeshForwardToCS.Inverse();
-	EyeDeltaCS.Normalize();
+	EyeDeltaCS = (MeshForwardToCS * GazeUE * MeshForwardToCS.Inverse()).GetNormalized();
 
-	const FQuat CompWorldInv = CompWorldTransform.GetRotation().Inverse();
-	if (LeftHandAlpha > KINDA_SMALL_NUMBER)
+	// 3. Hand IK targets + behind-torso elbow pole targets
+	const float TargetLeft = Body.bHasLeftHandTransform ? 1.0f : 0.0f;
+	const float TargetRight = Body.bHasRightHandTransform ? 1.0f : 0.0f;
+	AnimInst->LeftHandIKAlpha = FMath::FInterpTo(AnimInst->LeftHandIKAlpha, TargetLeft, DeltaSeconds, 14.0f);
+	AnimInst->RightHandIKAlpha = FMath::FInterpTo(AnimInst->RightHandIKAlpha, TargetRight, DeltaSeconds, 14.0f);
+	AnimInst->HandIKAlpha = FMath::Max(AnimInst->LeftHandIKAlpha, AnimInst->RightHandIKAlpha);
+
+	LeftHandAlpha = AnimInst->LeftHandIKAlpha;
+	RightHandAlpha = AnimInst->RightHandIKAlpha;
+
+	if (LeftHandAlpha > KINDA_SMALL_NUMBER || RightHandAlpha > KINDA_SMALL_NUMBER)
 	{
-		LeftHandEffectorCS = CompWorldTransform.InverseTransformPosition(AnimInst->LeftHandEffectorLocation);
-		LeftHandQuatCS = (CompWorldInv * AnimInst->LeftHandEffectorRotation.Quaternion()).GetNormalized();
-		LeftElbowTargetCS = CompWorldTransform.InverseTransformPosition(AnimInst->LeftElbowJointTarget);
-	}
-	if (RightHandAlpha > KINDA_SMALL_NUMBER)
-	{
-		RightHandEffectorCS = CompWorldTransform.InverseTransformPosition(AnimInst->RightHandEffectorLocation);
-		RightHandQuatCS = (CompWorldInv * AnimInst->RightHandEffectorRotation.Quaternion()).GetNormalized();
-		RightElbowTargetCS = CompWorldTransform.InverseTransformPosition(AnimInst->RightElbowJointTarget);
+		const FVector TorsoCenter = Body.bHasHeadTransform
+			? Body.HeadWorldTransform.GetLocation() - FVector(0.0f, 0.0f, 36.0f)
+			: CompWorldTransform.GetLocation() + FVector(0.0f, 0.0f, 125.0f);
+
+		// Base elbow pole targets off the stable avatar torso forward/right (not head pitch/roll!).
+		const FQuat BodyForwardWorldQuat = CompWorldTransform.GetRotation() * MeshForwardToCS;
+		const FVector Forward = BodyForwardWorldQuat.GetAxisX();
+		const FVector Right = BodyForwardWorldQuat.GetAxisY();
+
+		const FVector LeftElbowWorld = TorsoCenter - Forward * 32.0f - Right * 42.0f - FVector(0.0f, 0.0f, 22.0f);
+		const FVector RightElbowWorld = TorsoCenter - Forward * 32.0f + Right * 42.0f - FVector(0.0f, 0.0f, 22.0f);
+
+		const FQuat CompWorldInv = CompWorldTransform.GetRotation().Inverse();
+
+		if (LeftHandAlpha > KINDA_SMALL_NUMBER)
+		{
+			if (Body.bHasLeftHandTransform)
+			{
+				AnimInst->LeftHandEffectorLocation = Body.LeftHandWorldTransform.GetLocation();
+			}
+			LeftHandEffectorCS = CompWorldTransform.InverseTransformPosition(AnimInst->LeftHandEffectorLocation);
+			LeftHandQuatCS = (CompWorldInv * Body.LeftHandWorldTransform.GetRotation()).GetNormalized();
+			LeftElbowTargetCS = CompWorldTransform.InverseTransformPosition(LeftElbowWorld);
+		}
+		if (RightHandAlpha > KINDA_SMALL_NUMBER)
+		{
+			if (Body.bHasRightHandTransform)
+			{
+				AnimInst->RightHandEffectorLocation = Body.RightHandWorldTransform.GetLocation();
+			}
+			RightHandEffectorCS = CompWorldTransform.InverseTransformPosition(AnimInst->RightHandEffectorLocation);
+			RightHandQuatCS = (CompWorldInv * Body.RightHandWorldTransform.GetRotation()).GetNormalized();
+			RightElbowTargetCS = CompWorldTransform.InverseTransformPosition(RightElbowWorld);
+		}
 	}
 }
 
@@ -162,8 +163,6 @@ void FVRAvatarAnimInstanceProxy::ApplyArmTwoBoneIK(
 	const FName& UpperArmBone,
 	const FName& ForeArmBone,
 	const FName& HandBone,
-	const FName& MiddleFingerBone,
-	const FName& ThumbBone,
 	const FVector& EffectorCS,
 	const FQuat& ControllerQuatCS,
 	const FVector& JointTargetCS,
@@ -185,90 +184,40 @@ void FVRAvatarAnimInstanceProxy::ApplyArmTwoBoneIK(
 		return;
 	}
 
-	const FTransform RefUpperCS = CSPose.GetComponentSpaceTransform(UpperIdx);
-	const FTransform RefForeCS = CSPose.GetComponentSpaceTransform(ForeIdx);
-	const FTransform RefHandCS = CSPose.GetComponentSpaceTransform(HandIdx);
+	// Match Epic's exact FAnimNode_TwoBoneIK pipeline: never evaluate child finger bones in CSPose!
+	const FTransform EndBoneLocalTransform = CSPose.GetLocalSpaceTransform(HandIdx);
+	FTransform UpperLimbCS = CSPose.GetComponentSpaceTransform(UpperIdx);
+	FTransform LowerLimbCS = CSPose.GetComponentSpaceTransform(ForeIdx);
+	FTransform EndBoneCS = CSPose.GetComponentSpaceTransform(HandIdx);
 
-	// Capture reference finger/thumb vectors BEFORE modifying arm bones so wrist orientation maps 1:1 to controller grip.
-	const int32 MidPoseIdx = BoneContainer.GetPoseBoneIndexForBoneName(MiddleFingerBone);
-	const int32 ThumbPoseIdx = BoneContainer.GetPoseBoneIndexForBoneName(ThumbBone);
-	bool bHasRefHandBasis = false;
-	FQuat RefHandBasis = FQuat::Identity;
-	if (MidPoseIdx != INDEX_NONE && ThumbPoseIdx != INDEX_NONE)
-	{
-		const FCompactPoseBoneIndex MidIdx = BoneContainer.MakeCompactPoseIndex(FMeshPoseBoneIndex(MidPoseIdx));
-		const FCompactPoseBoneIndex ThumbIdx = BoneContainer.MakeCompactPoseIndex(FMeshPoseBoneIndex(ThumbPoseIdx));
-		if (MidIdx.IsValid() && ThumbIdx.IsValid())
-		{
-			const FVector RefFingerDir = (CSPose.GetComponentSpaceTransform(MidIdx).GetLocation() - RefHandCS.GetLocation()).GetSafeNormal();
-			const FVector RefThumbDir = (CSPose.GetComponentSpaceTransform(ThumbIdx).GetLocation() - RefHandCS.GetLocation()).GetSafeNormal();
-			if (!RefFingerDir.IsNearlyZero() && !RefThumbDir.IsNearlyZero())
-			{
-				RefHandBasis = FRotationMatrix::MakeFromXZ(RefFingerDir, RefThumbDir).ToQuat();
-				bHasRefHandBasis = true;
-			}
-		}
-	}
-
-	const FVector UpperPos = RefUpperCS.GetLocation();
-	const FVector ForePos = RefForeCS.GetLocation();
-	const FVector HandPos = RefHandCS.GetLocation();
-
-	const double UpperLen = (ForePos - UpperPos).Size();
-	const double LowerLen = (HandPos - ForePos).Size();
-	const double SoftMaxReach = (UpperLen + LowerLen) * FMath::Clamp(static_cast<double>(MaxReachRatio), 0.75, 0.995);
+	const FVector RootPos = UpperLimbCS.GetLocation();
+	const double UpperLen = (LowerLimbCS.GetLocation() - RootPos).Size();
+	const double LowerLen = (EndBoneCS.GetLocation() - LowerLimbCS.GetLocation()).Size();
+	const double SoftMaxReach = (UpperLen + LowerLen) * FMath::Clamp(static_cast<double>(MaxReachRatio), 0.75, 0.99);
 
 	FVector ClampedEffector = EffectorCS;
-	const FVector ToEffector = EffectorCS - UpperPos;
+	const FVector ToEffector = EffectorCS - RootPos;
 	const double Dist = ToEffector.Size();
 	if (Dist > SoftMaxReach && Dist > DOUBLE_KINDA_SMALL_NUMBER)
 	{
-		ClampedEffector = UpperPos + (ToEffector / Dist) * SoftMaxReach;
+		ClampedEffector = RootPos + (ToEffector / Dist) * SoftMaxReach;
 	}
 
-	FVector OutForePos = ForePos;
-	FVector OutHandPos = HandPos;
-	AnimationCore::SolveTwoBoneIK(UpperPos, ForePos, HandPos, JointTargetCS, ClampedEffector, OutForePos, OutHandPos, UpperLen, LowerLen, false, 1.0, 1.0);
+	AnimationCore::SolveTwoBoneIK(UpperLimbCS, LowerLimbCS, EndBoneCS, JointTargetCS, ClampedEffector, false, 1.0, 1.0);
 
-	const FVector OldUpperDir = (ForePos - UpperPos).GetSafeNormal();
-	const FVector NewUpperDir = (OutForePos - UpperPos).GetSafeNormal();
-	const FQuat UpperDelta = FQuat::FindBetweenNormals(OldUpperDir, NewUpperDir);
+	// Lock wrist joint 100% into forearm socket (FAnimNode_TwoBoneIK::bMaintainEffectorRelRot)
+	// so the hand and fingers NEVER dislocate, warp, or snap out of the wrist socket!
+	EndBoneCS = EndBoneLocalTransform * LowerLimbCS;
+	EndBoneCS.NormalizeRotation();
 
-	const FVector CarriedForeDir = UpperDelta.RotateVector((HandPos - ForePos).GetSafeNormal());
-	const FVector NewForeDir = (OutHandPos - OutForePos).GetSafeNormal();
-	const FQuat ForeDelta = FQuat::FindBetweenNormals(CarriedForeDir, NewForeDir);
-	const FQuat CombinedForeDelta = (ForeDelta * UpperDelta).GetNormalized();
+	// Note: BoneIndices must be sorted parent-before-child for LocalBlendCSBoneTransforms.
+	TArray<FBoneTransform, TInlineAllocator<3>> ArmTransforms;
+	ArmTransforms.Add(FBoneTransform(UpperIdx, UpperLimbCS));
+	ArmTransforms.Add(FBoneTransform(ForeIdx, LowerLimbCS));
+	ArmTransforms.Add(FBoneTransform(HandIdx, EndBoneCS));
+	ArmTransforms.Sort(FCompareBoneTransformIndex());
 
-	FTransform SolvedUpperCS = RefUpperCS;
-	SolvedUpperCS.SetRotation((UpperDelta * RefUpperCS.GetRotation()).GetNormalized());
-
-	FTransform SolvedForeCS = RefForeCS;
-	SolvedForeCS.SetLocation(OutForePos);
-	SolvedForeCS.SetRotation((CombinedForeDelta * RefForeCS.GetRotation()).GetNormalized());
-
-	FTransform SolvedHandCS = RefHandCS;
-	SolvedHandCS.SetLocation(OutHandPos);
-	if (bHasRefHandBasis)
-	{
-		const FQuat TargetHandBasis = FRotationMatrix::MakeFromXZ(ControllerQuatCS.GetAxisX(), ControllerQuatCS.GetAxisZ()).ToQuat();
-		const FQuat WristDelta = TargetHandBasis * RefHandBasis.Inverse();
-		SolvedHandCS.SetRotation((WristDelta * RefHandCS.GetRotation()).GetNormalized());
-	}
-	else
-	{
-		SolvedHandCS.SetRotation((CombinedForeDelta * RefHandCS.GetRotation()).GetNormalized());
-	}
-
-	if (Alpha < 0.999f)
-	{
-		SolvedUpperCS.BlendWith(RefUpperCS, 1.0f - Alpha);
-		SolvedForeCS.BlendWith(RefForeCS, 1.0f - Alpha);
-		SolvedHandCS.BlendWith(RefHandCS, 1.0f - Alpha);
-	}
-
-	CSPose.SetComponentSpaceTransform(UpperIdx, SolvedUpperCS);
-	CSPose.SetComponentSpaceTransform(ForeIdx, SolvedForeCS);
-	CSPose.SetComponentSpaceTransform(HandIdx, SolvedHandCS);
+	CSPose.LocalBlendCSBoneTransforms(ArmTransforms, Alpha);
 }
 
 bool FVRAvatarAnimInstanceProxy::Evaluate(FPoseContext& Output)
@@ -287,55 +236,68 @@ bool FVRAvatarAnimInstanceProxy::Evaluate(FPoseContext& Output)
 			: FCompactPoseBoneIndex(INDEX_NONE);
 	};
 
+	// 1. Neck & Head: preserve exact local Head-to-Neck socket offset and commit via SafeSetCSBoneTransforms!
 	if (HeadAlpha > KINDA_SMALL_NUMBER)
 	{
 		const FCompactPoseBoneIndex NeckIdx = ResolveBone(TEXT("Neck"));
-		if (NeckIdx.IsValid())
-		{
-			FTransform NeckCS = CSPose.GetComponentSpaceTransform(NeckIdx);
-			const FQuat NeckDelta = FQuat::Slerp(FQuat::Identity, HeadDeltaCS, NeckBlendWeight * HeadAlpha);
-			NeckCS.SetRotation((NeckDelta * NeckCS.GetRotation()).GetNormalized());
-			CSPose.SetComponentSpaceTransform(NeckIdx, NeckCS);
-		}
-
 		const FCompactPoseBoneIndex HeadIdx = ResolveBone(TEXT("Head"));
-		if (HeadIdx.IsValid())
+
+		if (NeckIdx.IsValid() && HeadIdx.IsValid())
 		{
-			FTransform HeadCS = CSPose.GetComponentSpaceTransform(HeadIdx);
-			const FQuat RemainingHeadDelta = FQuat::Slerp(FQuat::Identity, HeadDeltaCS, (1.0f - NeckBlendWeight) * HeadAlpha);
-			HeadCS.SetRotation((RemainingHeadDelta * HeadCS.GetRotation()).GetNormalized());
-			CSPose.SetComponentSpaceTransform(HeadIdx, HeadCS);
+			const FTransform RefNeckCS = CSPose.GetComponentSpaceTransform(NeckIdx);
+			const FTransform RefHeadCS = CSPose.GetComponentSpaceTransform(HeadIdx);
+			const FTransform HeadLocal = CSPose.GetLocalSpaceTransform(HeadIdx);
+
+			FTransform NewNeckCS = RefNeckCS;
+			NewNeckCS.SetRotation((NeckDeltaCS * RefNeckCS.GetRotation()).GetNormalized());
+
+			// Anchor Head translation strictly to the rotated Neck tip so Head can NEVER leave its socket!
+			FTransform NewHeadCS = HeadLocal * NewNeckCS;
+			NewHeadCS.SetRotation((HeadDeltaCS * RefHeadCS.GetRotation()).GetNormalized());
+
+			TArray<FBoneTransform, TInlineAllocator<2>> HeadChain;
+			HeadChain.Add(FBoneTransform(NeckIdx, NewNeckCS));
+			HeadChain.Add(FBoneTransform(HeadIdx, NewHeadCS));
+			HeadChain.Sort(FCompareBoneTransformIndex());
+			CSPose.LocalBlendCSBoneTransforms(HeadChain, HeadAlpha);
 		}
 	}
 
+	// 2. Independent LeftEye & RightEye rotations (socket-locked to rotated Head via SafeSetCSBoneTransforms)
 	if (!EyeDeltaCS.IsIdentity(KINDA_SMALL_NUMBER))
 	{
-		const FQuat EyeDeltaInRotatedHeadCS = HeadDeltaCS * EyeDeltaCS * HeadDeltaCS.Inverse();
-
+		const FQuat EyeDeltaInRotatedHeadCS = (HeadDeltaCS * EyeDeltaCS * HeadDeltaCS.Inverse()).GetNormalized();
 		const FCompactPoseBoneIndex LeftEyeIdx = ResolveBone(TEXT("LeftEye"));
+		const FCompactPoseBoneIndex RightEyeIdx = ResolveBone(TEXT("RightEye"));
+
+		TArray<FBoneTransform, TInlineAllocator<2>> EyeTransforms;
 		if (LeftEyeIdx.IsValid())
 		{
 			FTransform LeftEyeCS = CSPose.GetComponentSpaceTransform(LeftEyeIdx);
 			LeftEyeCS.SetRotation((EyeDeltaInRotatedHeadCS * LeftEyeCS.GetRotation()).GetNormalized());
-			CSPose.SetComponentSpaceTransform(LeftEyeIdx, LeftEyeCS);
+			EyeTransforms.Add(FBoneTransform(LeftEyeIdx, LeftEyeCS));
 		}
-
-		const FCompactPoseBoneIndex RightEyeIdx = ResolveBone(TEXT("RightEye"));
 		if (RightEyeIdx.IsValid())
 		{
 			FTransform RightEyeCS = CSPose.GetComponentSpaceTransform(RightEyeIdx);
 			RightEyeCS.SetRotation((EyeDeltaInRotatedHeadCS * RightEyeCS.GetRotation()).GetNormalized());
-			CSPose.SetComponentSpaceTransform(RightEyeIdx, RightEyeCS);
+			EyeTransforms.Add(FBoneTransform(RightEyeIdx, RightEyeCS));
+		}
+		if (EyeTransforms.Num() > 0)
+		{
+			EyeTransforms.Sort(FCompareBoneTransformIndex());
+			CSPose.SafeSetCSBoneTransforms(EyeTransforms);
 		}
 	}
 
+	// 3. Left & Right Arm TwoBoneIK using Epic's LocalBlendCSBoneTransforms
 	if (LeftHandAlpha > KINDA_SMALL_NUMBER)
 	{
-		ApplyArmTwoBoneIK(CSPose, BoneContainer, TEXT("LeftArm"), TEXT("LeftForeArm"), TEXT("LeftHand"), TEXT("LeftHandMiddle1"), TEXT("LeftHandThumb1"), LeftHandEffectorCS, LeftHandQuatCS, LeftElbowTargetCS, LeftHandAlpha);
+		ApplyArmTwoBoneIK(CSPose, BoneContainer, TEXT("LeftArm"), TEXT("LeftForeArm"), TEXT("LeftHand"), LeftHandEffectorCS, LeftHandQuatCS, LeftElbowTargetCS, LeftHandAlpha);
 	}
 	if (RightHandAlpha > KINDA_SMALL_NUMBER)
 	{
-		ApplyArmTwoBoneIK(CSPose, BoneContainer, TEXT("RightArm"), TEXT("RightForeArm"), TEXT("RightHand"), TEXT("RightHandMiddle1"), TEXT("RightHandThumb1"), RightHandEffectorCS, RightHandQuatCS, RightElbowTargetCS, RightHandAlpha);
+		ApplyArmTwoBoneIK(CSPose, BoneContainer, TEXT("RightArm"), TEXT("RightForeArm"), TEXT("RightHand"), RightHandEffectorCS, RightHandQuatCS, RightElbowTargetCS, RightHandAlpha);
 	}
 
 	FCSPose<FCompactPose>::ConvertComponentPosesToLocalPosesSafe(CSPose, Output.Pose);

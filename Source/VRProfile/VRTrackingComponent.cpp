@@ -5,6 +5,7 @@
 #include "Blueprint/UserWidget.h"
 #include "Camera/CameraComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "ControlRigComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/Texture.h"
 #include "Engine/World.h"
@@ -44,7 +45,27 @@ void UVRTrackingComponent::BeginPlay()
 	{
 		AvatarMesh->SetOwnerNoSee(bHideAvatarFromHMD);
 		AvatarMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+		AvatarMesh->AddTickPrerequisiteComponent(this);
 		HideGlassesIfPresent();
+	}
+
+	if (FaceMesh)
+	{
+		FaceMesh->SetOwnerNoSee(bHideAvatarFromHMD);
+		FaceMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+		FaceMesh->AddTickPrerequisiteComponent(this);
+	}
+
+	if (BodyControlRig && AvatarMesh)
+	{
+		BodyControlRig->AddMappedCompleteSkeletalMesh(AvatarMesh);
+		BodyControlRig->AddTickPrerequisiteComponent(this);
+	}
+
+	if (FaceControlRig && FaceMesh)
+	{
+		FaceControlRig->AddMappedCompleteSkeletalMesh(FaceMesh);
+		FaceControlRig->AddTickPrerequisiteComponent(this);
 	}
 
 	if (bAutoSpawnDesktopHUD && HUDWidgetClass)
@@ -101,19 +122,40 @@ void UVRTrackingComponent::AutoBindFromOwnerPawn()
 		}
 	}
 
-	if (!AvatarMesh)
+	if (!AvatarMesh || !FaceMesh)
 	{
 		TArray<USkeletalMeshComponent*> SkelMeshes;
 		Owner->GetComponents<USkeletalMeshComponent>(SkelMeshes);
 		for (USkeletalMeshComponent* SM : SkelMeshes)
 		{
 			if (!SM) { continue; }
-			const bool bMatchesName = SM->GetName().Contains(TEXT("Avatar"));
-			const bool bHasMorphs = SM->GetSkeletalMeshAsset() && SM->GetSkeletalMeshAsset()->GetMorphTargets().Num() > 0;
-			if (bMatchesName || bHasMorphs)
+			const FString NameStr = SM->GetName();
+			if (!FaceMesh && NameStr.Contains(TEXT("Face")))
+			{
+				FaceMesh = SM;
+			}
+			else if (!AvatarMesh && (NameStr.Contains(TEXT("Avatar")) || NameStr.Contains(TEXT("Body"))))
 			{
 				AvatarMesh = SM;
-				break;
+			}
+		}
+	}
+
+	if (!BodyControlRig || !FaceControlRig)
+	{
+		TArray<UControlRigComponent*> RigComps;
+		Owner->GetComponents<UControlRigComponent>(RigComps);
+		for (UControlRigComponent* RC : RigComps)
+		{
+			if (!RC) { continue; }
+			const FString NameStr = RC->GetName();
+			if (!FaceControlRig && NameStr.Contains(TEXT("Face")))
+			{
+				FaceControlRig = RC;
+			}
+			else if (!BodyControlRig)
+			{
+				BodyControlRig = RC;
 			}
 		}
 	}
@@ -123,17 +165,20 @@ void UVRTrackingComponent::AutoBindFromOwnerPawn()
 	Owner->GetComponents<USkeletalMeshComponent>(AllPawnSkelMeshes);
 	for (USkeletalMeshComponent* SM : AllPawnSkelMeshes)
 	{
-		if (SM && SM != AvatarMesh)
+		if (SM && SM != AvatarMesh && SM != FaceMesh)
 		{
 			SM->SetOnlyOwnerSee(true);
 		}
 	}
 
-	UE_LOG(LogVRProfile, Log, TEXT("AutoBindFromOwnerPawn: HMD=%s Left=%s Right=%s Avatar=%s"),
+	UE_LOG(LogVRProfile, Log, TEXT("AutoBindFromOwnerPawn: HMD=%s Left=%s Right=%s Body=%s Face=%s BodyCR=%s FaceCR=%s"),
 		HMDComponent ? *HMDComponent->GetName() : TEXT("None"),
 		LeftHandComponent ? *LeftHandComponent->GetName() : TEXT("None"),
 		RightHandComponent ? *RightHandComponent->GetName() : TEXT("None"),
-		AvatarMesh ? *AvatarMesh->GetName() : TEXT("None"));
+		AvatarMesh ? *AvatarMesh->GetName() : TEXT("None"),
+		FaceMesh ? *FaceMesh->GetName() : TEXT("None"),
+		BodyControlRig ? *BodyControlRig->GetName() : TEXT("None"),
+		FaceControlRig ? *FaceControlRig->GetName() : TEXT("None"));
 }
 
 void UVRTrackingComponent::BindAvatarMesh(USkeletalMeshComponent* InAvatarMesh)
@@ -141,6 +186,7 @@ void UVRTrackingComponent::BindAvatarMesh(USkeletalMeshComponent* InAvatarMesh)
 	AvatarMesh = InAvatarMesh;
 	if (AvatarMesh)
 	{
+		AvatarMesh->AddTickPrerequisiteComponent(this);
 		HideGlassesIfPresent();
 	}
 }
@@ -362,6 +408,7 @@ void UVRTrackingComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 	UpdateBodyAlignment(DeltaTime);
 	ResolveEyeChannel(DeltaTime, NowSec);
 	ResolveFaceChannel(DeltaTime, NowSec);
+	UpdateMetaHumanControlRigs(DeltaTime);
 	ApplyMorphTargetsToMesh();
 }
 
@@ -408,6 +455,7 @@ void UVRTrackingComponent::UpdateBodyAlignment(float DeltaTime)
 
 	const FVector HmdWorldLoc = HMDComponent->GetComponentLocation();
 	const FRotator HmdWorldRot = HMDComponent->GetComponentRotation();
+	const FQuat HmdWorldQuat = HMDComponent->GetComponentQuat();
 	const AActor* OwnerActor = GetOwner();
 	const float FloorZ = OwnerActor ? OwnerActor->GetActorLocation().Z : 0.0f;
 
@@ -418,22 +466,31 @@ void UVRTrackingComponent::UpdateBodyAlignment(float DeltaTime)
 	}
 	else
 	{
-		// Softly follow HMD yaw so turning your head left/right visibly twists the neck first.
+		// Keep torso within +-35 deg of HMD yaw so neck never over-twists or snaps.
 		const float YawDelta = FMath::FindDeltaAngleDegrees(SmoothedBodyYawDeg, HmdWorldRot.Yaw);
-		if (FMath::Abs(YawDelta) > 25.0f)
+		if (FMath::Abs(YawDelta) > 35.0f)
 		{
-			SmoothedBodyYawDeg = FMath::FixedTurn(SmoothedBodyYawDeg, HmdWorldRot.Yaw, DeltaTime * 120.0f);
+			const float Excess = YawDelta - FMath::Sign(YawDelta) * 35.0f;
+			SmoothedBodyYawDeg = FMath::UnwindDegrees(SmoothedBodyYawDeg + Excess);
+		}
+		else if (FMath::Abs(YawDelta) > 12.0f)
+		{
+			SmoothedBodyYawDeg = FMath::FixedTurn(SmoothedBodyYawDeg, HmdWorldRot.Yaw, DeltaTime * 140.0f);
 		}
 	}
 
-	// ponytail: Anchor avatar eye/shoulder height directly to HMDWorldLoc.Z so seated and standing users
-	// both keep natural shoulder-to-controller distances without hyper-extending arms downward.
-	const float ScaledEyeHeight = AvatarReferenceEyeHeightCm * Calibration.AppliedHeightScale;
-	const float TargetRootZ = bLockAvatarHeightToHMD ? (HmdWorldLoc.Z - ScaledEyeHeight) : FloorZ;
+	// Estimate anatomical C7 neck pivot from HMD eye pose (~12 cm down, ~7 cm back in head space)
+	// so nodding or tilting your head doesn't slide the entire body sideways/forward!
+	const FVector EstNeckWorld = HmdWorldLoc - HmdWorldQuat.GetUpVector() * 12.0f - HmdWorldQuat.GetForwardVector() * 7.0f;
 
-	const FRotator BodyYawRot(0.0f, SmoothedBodyYawDeg, 0.0f);
-	const FVector BackOffset = BodyYawRot.Vector() * (-AvatarTorsoBackOffsetCm);
-	const FVector TargetRootLoc(HmdWorldLoc.X + BackOffset.X, HmdWorldLoc.Y + BackOffset.Y, TargetRootZ);
+	// SKM_Body neck_01 is at Z = 133.0 cm at scale 1.0 (configurable via AvatarReferenceNeckHeightCm).
+	const float ScaledNeckHeight = AvatarReferenceNeckHeightCm * Calibration.AppliedHeightScale;
+	const bool bHmdActivelyElevated = (HmdWorldLoc.Z - FloorZ) > 40.0f;
+	const float TargetRootZ = (bLockAvatarHeightToHMD && bHmdActivelyElevated)
+		? (EstNeckWorld.Z - ScaledNeckHeight)
+		: FloorZ;
+
+	const FVector TargetRootLoc(EstNeckWorld.X, EstNeckWorld.Y, TargetRootZ);
 	const FRotator TargetRootRot(0.0f, SmoothedBodyYawDeg + AvatarRootYawOffsetDeg, 0.0f);
 
 	AvatarMesh->SetWorldLocationAndRotation(TargetRootLoc, TargetRootRot);
@@ -705,6 +762,124 @@ void UVRTrackingComponent::ResolveFaceChannel(float DeltaTime, double NowSec)
 	ResolvedFace.VisemeEE = FMath::FInterpTo(ResolvedFace.VisemeEE, 0.0f, DeltaTime, FallbackDecaySpeed);
 }
 
+void UVRTrackingComponent::UpdateMetaHumanControlRigs(float DeltaTime)
+{
+	// 1. Drive MetaHuman Body FullBodyIK (Head tilt + Left/Right Hands + Touch Finger Gestures)
+	if (BodyControlRig && AvatarMesh)
+	{
+		if (!bCachedInitialRigControls)
+		{
+			InitialHeadCtrlRigSpace = BodyControlRig->GetControlTransform(TEXT("Head_Ctrl"), EControlRigComponentSpace::RigSpace);
+			InitialHandLCtrlRigSpace = BodyControlRig->GetControlTransform(TEXT("HandL_Ctrl"), EControlRigComponentSpace::RigSpace);
+			InitialHandRCtrlRigSpace = BodyControlRig->GetControlTransform(TEXT("HandR_Ctrl"), EControlRigComponentSpace::RigSpace);
+			bCachedInitialRigControls = true;
+		}
+
+		const FTransform CompWorld = AvatarMesh->GetComponentTransform();
+		const FQuat MeshForwardToCS = FRotator(0.0f, 90.0f, 0.0f).Quaternion();
+		const FQuat BodyForwardWorldQuat = CompWorld.GetRotation() * MeshForwardToCS;
+
+		if (BodyTargets.bHasHeadTransform)
+		{
+			const FQuat RawDeltaWorld = BodyTargets.HeadWorldTransform.GetRotation() * BodyForwardWorldQuat.Inverse();
+			FRotator RelRot = RawDeltaWorld.Rotator();
+			RelRot.Yaw = FMath::Clamp(FMath::UnwindDegrees(RelRot.Yaw), -60.0f, 60.0f);
+			RelRot.Pitch = FMath::Clamp(FMath::UnwindDegrees(RelRot.Pitch), -50.0f, 50.0f);
+			RelRot.Roll = FMath::Clamp(FMath::UnwindDegrees(RelRot.Roll), -38.0f, 38.0f);
+
+			const FQuat HeadDeltaCS = (MeshForwardToCS * RelRot.Quaternion() * MeshForwardToCS.Inverse()).GetNormalized();
+			const FQuat TargetHeadRotCS = (HeadDeltaCS * InitialHeadCtrlRigSpace.GetRotation()).GetNormalized();
+
+			BodyControlRig->SetControlTransform(
+				TEXT("Head_Ctrl"),
+				FTransform(TargetHeadRotCS, InitialHeadCtrlRigSpace.GetLocation()),
+				EControlRigComponentSpace::RigSpace);
+		}
+
+		SmoothedHandLAlpha = FMath::FInterpTo(SmoothedHandLAlpha, BodyTargets.bHasLeftHandTransform ? 1.0f : 0.0f, DeltaTime, 14.0f);
+		SmoothedHandRAlpha = FMath::FInterpTo(SmoothedHandRAlpha, BodyTargets.bHasRightHandTransform ? 1.0f : 0.0f, DeltaTime, 14.0f);
+		BodyControlRig->SetControlFloat(TEXT("HandL_Alpha"), SmoothedHandLAlpha);
+		BodyControlRig->SetControlFloat(TEXT("HandR_Alpha"), SmoothedHandRAlpha);
+
+		const FQuat CompWorldInv = CompWorld.GetRotation().Inverse();
+
+		// Reference finger/thumb directions from SKM_Body rest pose (pure constants, zero CSPose mutation).
+		static const FQuat RefHandLBasis = FRotationMatrix::MakeFromXZ(
+			FVector(2.9f, 6.7f, -3.6f).GetSafeNormal(),
+			FVector(-0.9f, 3.1f, -0.8f).GetSafeNormal()).ToQuat();
+		static const FQuat RefHandRBasis = FRotationMatrix::MakeFromXZ(
+			FVector(-2.9f, 6.7f, -3.6f).GetSafeNormal(),
+			FVector(0.9f, 3.1f, -0.8f).GetSafeNormal()).ToQuat();
+
+		if (BodyTargets.bHasLeftHandTransform)
+		{
+			const FVector PosCS = CompWorld.InverseTransformPosition(BodyTargets.LeftHandWorldTransform.GetLocation());
+			const FQuat CtrlCS = (CompWorldInv * BodyTargets.LeftHandWorldTransform.GetRotation()).GetNormalized();
+			const FQuat TargetBasis = FRotationMatrix::MakeFromXZ(CtrlCS.GetAxisX(), CtrlCS.GetAxisZ()).ToQuat();
+			const FQuat HandRotCS = ((TargetBasis * RefHandLBasis.Inverse()) * InitialHandLCtrlRigSpace.GetRotation()).GetNormalized();
+			BodyControlRig->SetControlTransform(TEXT("HandL_Ctrl"), FTransform(HandRotCS, PosCS), EControlRigComponentSpace::RigSpace);
+		}
+
+		if (BodyTargets.bHasRightHandTransform)
+		{
+			const FVector PosCS = CompWorld.InverseTransformPosition(BodyTargets.RightHandWorldTransform.GetLocation());
+			const FQuat CtrlCS = (CompWorldInv * BodyTargets.RightHandWorldTransform.GetRotation()).GetNormalized();
+			const FQuat TargetBasis = FRotationMatrix::MakeFromXZ(CtrlCS.GetAxisX(), CtrlCS.GetAxisZ()).ToQuat();
+			const FQuat HandRotCS = ((TargetBasis * RefHandRBasis.Inverse()) * InitialHandRCtrlRigSpace.GetRotation()).GetNormalized();
+			BodyControlRig->SetControlTransform(TEXT("HandR_Ctrl"), FTransform(HandRotCS, PosCS), EControlRigComponentSpace::RigSpace);
+		}
+
+		// Live Meta Quest Touch Hand Gestures (Open, Point, Fist/Grab, Thumbs-Up)
+		if (const APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr)
+		{
+			const float LGrip = FMath::Clamp(PC->GetInputAnalogKeyState(EKeys::OculusTouch_Left_Grip_Axis), 0.0f, 1.0f);
+			const float LTrig = FMath::Clamp(PC->GetInputAnalogKeyState(EKeys::OculusTouch_Left_Trigger_Axis), 0.0f, 1.0f);
+			const float LThumb = PC->IsInputKeyDown(EKeys::OculusTouch_Left_Thumbstick_Touch) ? 0.65f : 0.0f;
+
+			const float RGrip = FMath::Clamp(PC->GetInputAnalogKeyState(EKeys::OculusTouch_Right_Grip_Axis), 0.0f, 1.0f);
+			const float RTrig = FMath::Clamp(PC->GetInputAnalogKeyState(EKeys::OculusTouch_Right_Trigger_Axis), 0.0f, 1.0f);
+			const float RThumb = PC->IsInputKeyDown(EKeys::OculusTouch_Right_Thumbstick_Touch) ? 0.65f : 0.0f;
+
+			BodyControlRig->SetControlFloat(TEXT("LeftGrasp"), LGrip);
+			BodyControlRig->SetControlFloat(TEXT("LeftIndexCurl"), LTrig);
+			BodyControlRig->SetControlFloat(TEXT("LeftThumbCurl"), LThumb);
+
+			BodyControlRig->SetControlFloat(TEXT("RightGrasp"), RGrip);
+			BodyControlRig->SetControlFloat(TEXT("RightIndexCurl"), RTrig);
+			BodyControlRig->SetControlFloat(TEXT("RightThumbCurl"), RThumb);
+		}
+	}
+
+	// 2. Drive MetaHuman RigLogic Face (Eye Gaze L/R/U/D, Blink, Jaw, Smile, Pucker, Funnel, Brow)
+	if (FaceControlRig)
+	{
+		const float YawNorm = FMath::Clamp(ResolvedEye.GazeYawDeg / FMath::Max(1.0f, MaxGazeYawDeg), -1.0f, 1.0f);
+		const float PitchNorm = FMath::Clamp(ResolvedEye.GazePitchDeg / FMath::Max(1.0f, MaxGazePitchDeg), -1.0f, 1.0f);
+
+		FaceControlRig->SetControlVector2D(TEXT("CTRL_C_eye"), FVector2D(YawNorm, PitchNorm));
+		FaceControlRig->SetControlFloat(TEXT("CTRL_L_eye_blink"), ResolvedEye.BlinkLeft);
+		FaceControlRig->SetControlFloat(TEXT("CTRL_R_eye_blink"), ResolvedEye.BlinkRight);
+
+		FaceControlRig->SetControlVector2D(TEXT("CTRL_C_jaw"), FVector2D(0.0f, ResolvedFace.JawOpen));
+		FaceControlRig->SetControlFloat(TEXT("CTRL_L_mouth_cornerPull"), ResolvedFace.MouthSmile);
+		FaceControlRig->SetControlFloat(TEXT("CTRL_R_mouth_cornerPull"), ResolvedFace.MouthSmile);
+		FaceControlRig->SetControlFloat(TEXT("CTRL_L_mouth_purseU"), ResolvedFace.MouthPucker);
+		FaceControlRig->SetControlFloat(TEXT("CTRL_R_mouth_purseU"), ResolvedFace.MouthPucker);
+		FaceControlRig->SetControlFloat(TEXT("CTRL_L_mouth_purseD"), ResolvedFace.MouthPucker);
+		FaceControlRig->SetControlFloat(TEXT("CTRL_R_mouth_purseD"), ResolvedFace.MouthPucker);
+		FaceControlRig->SetControlFloat(TEXT("CTRL_L_mouth_funnelU"), ResolvedFace.MouthFunnel);
+		FaceControlRig->SetControlFloat(TEXT("CTRL_R_mouth_funnelU"), ResolvedFace.MouthFunnel);
+		FaceControlRig->SetControlFloat(TEXT("CTRL_L_mouth_funnelD"), ResolvedFace.MouthFunnel);
+		FaceControlRig->SetControlFloat(TEXT("CTRL_R_mouth_funnelD"), ResolvedFace.MouthFunnel);
+		FaceControlRig->SetControlFloat(TEXT("CTRL_L_mouth_cornerDepress"), ResolvedFace.MouthFrown);
+		FaceControlRig->SetControlFloat(TEXT("CTRL_R_mouth_cornerDepress"), ResolvedFace.MouthFrown);
+		FaceControlRig->SetControlFloat(TEXT("CTRL_L_brow_raiseIn"), ResolvedFace.BrowRaise);
+		FaceControlRig->SetControlFloat(TEXT("CTRL_R_brow_raiseIn"), ResolvedFace.BrowRaise);
+		FaceControlRig->SetControlFloat(TEXT("CTRL_L_brow_raiseOut"), ResolvedFace.BrowRaise * 0.75f);
+		FaceControlRig->SetControlFloat(TEXT("CTRL_R_brow_raiseOut"), ResolvedFace.BrowRaise * 0.75f);
+	}
+}
+
 void UVRTrackingComponent::ApplyMorphTargetsToMesh() const
 {
 	if (!AvatarMesh)
@@ -845,40 +1020,18 @@ void UVRTrackingComponent::ProcessDebugHotkeys(float DeltaTime)
 		bSteeredEye = true;
 	}
 
-	// B key OR Right Touch Trigger = Eyelid Blink
+	// B key = Hold to blink (Touch Triggers now drive live Finger Index Curl gestures on the MetaHuman!)
 	const bool bBlinkHeld = PC->IsInputKeyDown(EKeys::B);
-	const float RightTrigVal = PC->GetInputAnalogKeyState(EKeys::OculusTouch_Right_Trigger_Axis);
 	if (bBlinkHeld || PC->WasInputKeyJustReleased(EKeys::B))
 	{
 		SimulatedEyeInput.BlinkLeft = bBlinkHeld ? 1.0f : 0.0f;
 		SimulatedEyeInput.BlinkRight = bBlinkHeld ? 1.0f : 0.0f;
 		bSteeredEye = true;
 	}
-	else if (RightTrigVal > 0.05f || bRightTriggerWasActive)
-	{
-		const float BlinkAlpha = (RightTrigVal > 0.05f) ? FMath::Clamp(RightTrigVal, 0.0f, 1.0f) : 0.0f;
-		SimulatedEyeInput.BlinkLeft = BlinkAlpha;
-		SimulatedEyeInput.BlinkRight = BlinkAlpha;
-		bRightTriggerWasActive = (RightTrigVal > 0.05f);
-		bSteeredEye = true;
-	}
 
 	if (bSteeredEye && EyeInputMode == EVRChannelInputMode::AutoPreferLive && !Calibration.bEyeHardwareDetected)
 	{
 		EyeInputMode = EVRChannelInputMode::ForceSimulated;
-	}
-
-	// Left Touch Trigger = Smooth analog Jaw Open inside VR
-	const float LeftTrigVal = PC->GetInputAnalogKeyState(EKeys::OculusTouch_Left_Trigger_Axis);
-	if (LeftTrigVal > 0.05f || bLeftTriggerWasActive)
-	{
-		bSimulatedSpeakingTest = false;
-		SimulatedFaceInput.JawOpen = (LeftTrigVal > 0.05f) ? FMath::Clamp(LeftTrigVal, 0.0f, 1.0f) : 0.0f;
-		bLeftTriggerWasActive = (LeftTrigVal > 0.05f);
-		if (FaceInputMode == EVRChannelInputMode::AutoPreferLive && !Calibration.bFaceHardwareDetected)
-		{
-			FaceInputMode = EVRChannelInputMode::ForceSimulated;
-		}
 	}
 
 	// J / K / L = Hold to open jaw / smile / pucker (auto-switches Face to Simulated)

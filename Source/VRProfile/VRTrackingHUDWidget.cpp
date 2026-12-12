@@ -435,7 +435,7 @@ TSharedRef<SWidget> UVRTrackingHUDWidget::RebuildWidget()
 					.Font(SmallFont)
 					.ColorAndOpacity(FLinearColor(0.72f, 0.80f, 0.90f, 1.f))
 					.Text(FText::FromString(
-						TEXT("VR Touch: [Right B] Calibrate | [Right A] Cycle Gaze | [R-Trig] Blink | [L-Trig] Jaw | [Left Y] Speak | [Left X] Invalid\n")
+						TEXT("VR Touch: [Grip/Trig/Thumb] Hand Gestures | [Right B] Calibrate | [Right A] Gaze Cycle | [Left Y] Speak | [Left X] Invalid\n")
 						TEXT("PC Keys:  [R] Calibrate | [Arrows/B] Gaze/Blink | [J/K/L/V] Mouth | [1-6] Modes | [F] Invalid | [M] Spectator | [H] Hide UI")))
 				]
 			]

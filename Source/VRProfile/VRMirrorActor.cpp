@@ -28,8 +28,8 @@ AVRMirrorActor::AVRMirrorActor()
 
 	MirrorCapture = CreateDefaultSubobject<USceneCaptureComponent2D>(TEXT("MirrorCapture"));
 	MirrorCapture->SetupAttachment(Root);
-	MirrorCapture->SetRelativeLocation(FVector(10.0f, 0.0f, 145.0f));
-	MirrorCapture->FOVAngle = 42.0f;
+	MirrorCapture->SetRelativeLocation(FVector(10.0f, 0.0f, 132.0f));
+	MirrorCapture->FOVAngle = 56.0f;
 	// ponytail: SCS_FinalColorHDR captures linear HDR pre-tonemap so our Unlit Emissive mirror plane
 	// goes through the HMD's ACES tonemapper only ONCE instead of dark double-tonemapped LDR.
 	MirrorCapture->CaptureSource = ESceneCaptureSource::SCS_FinalColorHDR;
@@ -80,6 +80,7 @@ void AVRMirrorActor::BeginPlay()
 	MirrorRenderTarget->UpdateResourceImmediate(true);
 
 	MirrorCapture->CaptureSource = ESceneCaptureSource::SCS_FinalColorHDR;
+	MirrorCapture->FOVAngle = 56.0f;
 	MirrorCapture->TextureTarget = MirrorRenderTarget;
 
 	if (MirrorSurface && MirrorSurface->GetMaterial(0))
@@ -130,21 +131,35 @@ void AVRMirrorActor::HideFirstPersonPawnPrimitives(const UVRTrackingComponent* T
 		return;
 	}
 
+	// Wait until UVRTrackingComponent::BeginPlay() has bound AvatarMesh!
+	// Otherwise AvatarMesh is still nullptr during level actor BeginPlay and would get hidden too.
+	USkeletalMeshComponent* AvatarMesh = Tracking->GetAvatarMesh();
+	USkeletalMeshComponent* FaceMesh = Tracking->GetFaceMesh();
+	if (!AvatarMesh)
+	{
+		return;
+	}
+
+	MirrorCapture->HiddenComponents.Remove(AvatarMesh);
+	if (FaceMesh)
+	{
+		MirrorCapture->HiddenComponents.Remove(FaceMesh);
+	}
+
 	AActor* PawnOwner = Tracking->GetOwner();
 	if (!PawnOwner)
 	{
 		return;
 	}
 
-	const USkeletalMeshComponent* AvatarMesh = Tracking->GetAvatarMesh();
-
-	// Hide all first-person controller/robot-hand/teleport primitives on the VR Pawn (and attached actors)
-	// so the mirror only shows SK_VRAvatar's body and hands — never duplicate floating VR Template hands!
 	TArray<UPrimitiveComponent*> PawnPrimitives;
 	PawnOwner->GetComponents<UPrimitiveComponent>(PawnPrimitives, true);
 	for (UPrimitiveComponent* Prim : PawnPrimitives)
 	{
-		if (Prim && Prim != AvatarMesh)
+		if (Prim && Prim != AvatarMesh && Prim != FaceMesh
+			&& !Prim->GetName().Contains(TEXT("Avatar"))
+			&& !Prim->GetName().Contains(TEXT("Face"))
+			&& !Prim->GetName().Contains(TEXT("Body")))
 		{
 			MirrorCapture->HideComponent(Prim);
 		}
@@ -197,10 +212,17 @@ void AVRMirrorActor::Tick(float DeltaTime)
 
 	if (bTrackPlayerUpperBody && Tracking->BodyTargets.bHasHeadTransform && MirrorCapture)
 	{
-		const FVector HeadLoc = Tracking->BodyTargets.HeadWorldTransform.GetLocation();
-		const FVector AimPoint = HeadLoc - FVector(0.0f, 0.0f, 14.0f);
-		const FRotator LookRot = UKismetMathLibrary::FindLookAtRotation(MirrorCapture->GetComponentLocation(), AimPoint);
-		MirrorCapture->SetWorldRotation(FMath::RInterpTo(MirrorCapture->GetComponentRotation(), LookRot, DeltaTime, 6.0f));
+		// Slide mirror camera vertically (and softly horizontally along mirror plane) while keeping it strictly
+		// perpendicular to the mirror surface so perspective never skews and the head never swings out of frame!
+		const FVector LocalHead = GetActorTransform().InverseTransformPosition(Tracking->BodyTargets.HeadWorldTransform.GetLocation());
+		const FVector CurrentRel = MirrorCapture->GetRelativeLocation();
+		const float TargetY = FMath::Clamp(LocalHead.Y, -45.0f, 45.0f);
+		const float TargetZ = FMath::Clamp(LocalHead.Z - 18.0f, 75.0f, 165.0f);
+		MirrorCapture->SetRelativeLocation(FVector(
+			CurrentRel.X,
+			FMath::FInterpTo(CurrentRel.Y, TargetY, DeltaTime, 6.0f),
+			FMath::FInterpTo(CurrentRel.Z, TargetZ, DeltaTime, 6.0f)));
+		MirrorCapture->SetRelativeRotation(FRotator::ZeroRotator);
 	}
 }
 

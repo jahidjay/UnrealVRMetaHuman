@@ -5,6 +5,7 @@
 #include "VRTrackingTypes.h"
 #include "VRTrackingComponent.generated.h"
 
+class UControlRigComponent;
 class USkeletalMeshComponent;
 class USceneComponent;
 class UTexture;
@@ -39,6 +40,9 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "VR Tracking|Setup")
 	USkeletalMeshComponent* GetAvatarMesh() const { return AvatarMesh; }
+
+	UFUNCTION(BlueprintPure, Category = "VR Tracking|Setup")
+	USkeletalMeshComponent* GetFaceMesh() const { return FaceMesh; }
 
 	/** Bind the HMD camera and left/right motion controller scene components for live embodiment. */
 	UFUNCTION(BlueprintCallable, Category = "VR Tracking|Setup")
@@ -139,9 +143,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "VR Tracking|Config")
 	float FallbackDecaySpeed = 8.0f;
 
-	/** Reference eye height (cm) of the imported avatar at scale 1.0 (verified LeftEye/RightEye Z = 163.4 cm). */
+	/** Reference eye height (cm) of the MetaHuman archetype at scale 1.0 (head=143.4, eyes=~151.0 cm). */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "VR Tracking|Config")
-	float AvatarReferenceEyeHeightCm = 163.4f;
+	float AvatarReferenceEyeHeightCm = 151.0f;
+
+	/** Neck bone height (cm) of the MetaHuman body mesh at scale 1.0 (neck_01 = 133.0 cm). */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "VR Tracking|Config")
+	float AvatarReferenceNeckHeightCm = 133.0f;
 
 	/** Hide the Ready Player Me glasses material slot so eye movement is completely unobstructed. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "VR Tracking|Config")
@@ -221,6 +229,7 @@ private:
 	void ResolveFaceChannel(float DeltaTime, double NowSec);
 	void EvaluateSimulatedSpeakingSequence(double NowSec, FVRRawFaceSample& OutSample) const;
 	void ApplyMorphTargetsToMesh() const;
+	void UpdateMetaHumanControlRigs(float DeltaTime);
 	void ProcessDebugHotkeys(float DeltaTime);
 	void HideGlassesIfPresent() const;
 
@@ -229,6 +238,22 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<USkeletalMeshComponent> AvatarMesh = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<USkeletalMeshComponent> FaceMesh = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UControlRigComponent> BodyControlRig = nullptr;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UControlRigComponent> FaceControlRig = nullptr;
+
+	FTransform InitialHeadCtrlRigSpace = FTransform::Identity;
+	FTransform InitialHandLCtrlRigSpace = FTransform::Identity;
+	FTransform InitialHandRCtrlRigSpace = FTransform::Identity;
+	bool bCachedInitialRigControls = false;
+	float SmoothedHandLAlpha = 0.0f;
+	float SmoothedHandRAlpha = 0.0f;
 
 	UPROPERTY(Transient)
 	TObjectPtr<USceneComponent> HMDComponent = nullptr;
